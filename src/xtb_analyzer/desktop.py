@@ -26,22 +26,22 @@ from xtb_analyzer.paths import (
 from xtb_analyzer.session import report_from_zip_path
 from xtb_analyzer.zip_import import ZipImportError
 
-# Modern dark slate palette matching the interactive inner report UI
-BG = "#0b0f17"
-SURFACE = "#111827"
-CARD = "#151d2e"
-CARD_HOVER = "#1b253b"
-BORDER = "#1e293b"
-FG = "#f1f5f9"
-MUTED = "#94a3b8"
-ACCENT = "#3b82f6"
-ACCENT_SOFT = "#60a5fa"
-ACCENT_ACTIVE = "#2563eb"
+# Modern obsidian fintech palette matching the interactive inner report UI
+BG = "#080a0f"
+SURFACE = "#0e1118"
+CARD = "#121621"
+CARD_HOVER = "#171c2b"
+BORDER = "#232838"
+FG = "#f4f4f5"
+MUTED = "#8b949e"
+ACCENT = "#10b981"
+ACCENT_SOFT = "#34d399"
+ACCENT_ACTIVE = "#059669"
 ACCENT_HOVER = "#6366f1"
-DROP_BG = "#12233b"
-DROP_BORDER = "#34547c"
-DROP_HOVER_BG = "#1a3452"
-DROP_HOVER_BORDER = "#22d3ee"
+DROP_BG = "#10141f"
+DROP_BORDER = "#273046"
+DROP_HOVER_BG = "#151b2b"
+DROP_HOVER_BORDER = "#10b981"
 
 _BRACED_PATH = re.compile(r"\{([^{}]+)\}")
 _QUOTED_OR_TOKEN = re.compile(r'"[^"]+"|\S+')
@@ -102,9 +102,12 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     padding: 0;
     width: 100%;
     height: 100%;
-    background: #0B0F17;
-    color: #F8FAFC;
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background:
+      radial-gradient(ellipse 68% 45% at 50% 0%, rgba(16, 185, 129, 0.09) 0%, transparent 62%),
+      radial-gradient(ellipse 50% 38% at 85% 95%, rgba(99, 102, 241, 0.08) 0%, transparent 58%),
+      #080a0f;
+    color: #f4f4f5;
+    font-family: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
   }
@@ -113,93 +116,138 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 32px 24px;
+    padding: 36px 24px;
   }
   .upload-card {
     width: 100%;
-    max-width: 580px;
+    max-width: 560px;
     text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
   }
+  .brand-badge {
+    width: 52px;
+    height: 52px;
+    border-radius: 15px;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(99, 102, 241, 0.22) 100%);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    box-shadow: 0 14px 32px -12px rgba(16, 185, 129, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #34d399;
+    margin-bottom: 18px;
+  }
   .upload-title {
-    margin: 0 0 10px;
-    font-size: 28px;
+    margin: 0 0 8px;
+    font-size: 29px;
     font-weight: 700;
-    letter-spacing: -0.02em;
-    color: #F8FAFC;
+    letter-spacing: -0.03em;
+    color: #f8fafc;
   }
   .upload-subtitle {
-    margin: 0 0 28px;
+    margin: 0 0 26px;
     font-size: 14.5px;
-    color: #94A3B8;
+    color: #8b949e;
     line-height: 1.5;
   }
   .dropzone {
     width: 100%;
-    background: #161F30;
-    border: 2px dashed #334155;
-    border-radius: 16px;
-    padding: 40px 28px;
+    background: linear-gradient(180deg, rgba(18, 22, 33, 0.92) 0%, rgba(13, 16, 25, 0.96) 100%);
+    border: 1.5px dashed rgba(255, 255, 255, 0.16);
+    border-radius: 20px;
+    padding: 44px 32px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 24px 48px -24px rgba(0, 0, 0, 0.85);
+    transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   }
   .dropzone:hover,
   .dropzone.drag-active {
-    border-color: #3B82F6;
-    background: #1E293B;
+    border-color: rgba(16, 185, 129, 0.65);
+    background:
+      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(16, 185, 129, 0.1) 0%, transparent 70%),
+      linear-gradient(180deg, rgba(22, 28, 42, 0.96) 0%, rgba(15, 19, 29, 0.98) 100%);
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2), 0 26px 52px -22px rgba(0, 0, 0, 0.9);
+    transform: translateY(-1px);
+  }
+  .dropzone-icon-wrap {
+    width: 54px;
+    height: 54px;
+    border-radius: 14px;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.24);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 16px;
+    transition: transform 0.2s ease, background 0.2s ease;
   }
   .dropzone-icon {
-    width: 50px;
-    height: 50px;
-    color: #3B82F6;
-    margin-bottom: 14px;
-    transition: transform 0.2s ease;
+    width: 28px;
+    height: 28px;
+    color: #34d399;
   }
-  .dropzone:hover .dropzone-icon,
-  .dropzone.drag-active .dropzone-icon {
+  .dropzone:hover .dropzone-icon-wrap,
+  .dropzone.drag-active .dropzone-icon-wrap {
     transform: translateY(-2px);
+    background: rgba(16, 185, 129, 0.16);
   }
   .dropzone-heading {
     margin: 0 0 6px;
     font-size: 18px;
-    font-weight: 700;
-    color: #F8FAFC;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: #f4f4f5;
   }
   .dropzone-hint {
-    margin: 0 0 20px;
+    margin: 0 0 22px;
     font-size: 13.5px;
-    color: #94A3B8;
+    color: #8b949e;
   }
   .dropzone-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: #3B82F6;
-    color: #FFFFFF;
+    background: linear-gradient(180deg, #10b981 0%, #059669 100%);
+    color: #04130d;
     border: none;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 10px 24px;
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: 700;
     font-family: inherit;
     cursor: pointer;
-    box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
-    transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    box-shadow: 0 8px 22px -6px rgba(16, 185, 129, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    transition: filter 0.18s ease, transform 0.18s ease;
   }
   .dropzone-btn:hover {
-    background: #2563EB;
-    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.45);
+    filter: brightness(1.08);
     transform: translateY(-1px);
+  }
+  .feature-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  .feature-pill {
+    font-size: 12px;
+    font-weight: 500;
+    color: #a1a1aa;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-radius: 999px;
+    padding: 5px 12px;
   }
   .progress-wrap {
     width: 100%;
-    margin-top: 24px;
+    margin-top: 22px;
     display: none;
     flex-direction: column;
     align-items: center;
@@ -210,45 +258,60 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .progress-track {
     width: 100%;
-    height: 8px;
-    background: #0F172A;
-    border: 1px solid #334155;
+    height: 7px;
+    background: #0e1118;
+    border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 999px;
     overflow: hidden;
   }
   .progress-bar {
     width: 12%;
     height: 100%;
-    background: #3B82F6;
+    background: linear-gradient(90deg, #10b981, #6366f1);
     border-radius: 999px;
     transition: width 0.25s ease;
   }
   .status-text {
-    font-size: 13.5px;
-    color: #94A3B8;
+    font-size: 13px;
+    color: #a1a1aa;
     margin: 0;
   }
   .status-text.error {
-    color: #F87171;
+    color: #fb7185;
   }
 </style>
 </head>
 <body>
   <div class="start-screen">
     <div class="upload-card">
+      <div class="brand-badge" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 17 9 11 13 15 21 7"/>
+          <polyline points="15 7 21 7 21 13"/>
+        </svg>
+      </div>
       <h1 class="upload-title">XTB Portfolio Tracker</h1>
       <p class="upload-subtitle">Import your account history as a ZIP file to generate a report.</p>
 
       <input id="file-input" type="file" accept=".zip" style="display:none">
       <div id="dropzone" class="dropzone" role="button" tabindex="0">
-        <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/>
-          <path d="M12 12v9"/>
-          <path d="m16 16-4-4-4 4"/>
-        </svg>
+        <div class="dropzone-icon-wrap">
+          <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/>
+            <path d="M12 12v9"/>
+            <path d="m16 16-4-4-4 4"/>
+          </svg>
+        </div>
         <div id="dropzone-heading" class="dropzone-heading">Drop your history ZIP here</div>
-        <div class="dropzone-hint">or click to select a file</div>
+        <div class="dropzone-hint">or click to select an xStation export archive</div>
         <span class="dropzone-btn">Choose file</span>
+      </div>
+
+      <div class="feature-pills" aria-hidden="true">
+        <span class="feature-pill">PLN · USD · EUR</span>
+        <span class="feature-pill">TWR &amp; XIRR</span>
+        <span class="feature-pill">PIT-38 FIFO</span>
+        <span class="feature-pill">Local &amp; private</span>
       </div>
 
       <div id="progress-wrap" class="progress-wrap">

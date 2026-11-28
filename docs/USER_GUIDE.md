@@ -43,11 +43,16 @@ NAV and return charts have day/week/month/year ranges and PNG export. Click a
 chart to enable wheel zoom, then click outside or press `Escape` to exit zoom
 mode. Double-click outside the plot to restore the visible charts to their
 default ranges for the current filters.
-Long tables (FIFO lot matching, dividends, deposit operations and company results)
-show a concise preview with an expand/collapse toggle and row count while search,
-filters and CSV exports always cover every row. Chart hover uses one readout card.
+Headline metrics (Portfolio NAV, Profit / loss, and ROI) sit prominently at the
+top of the Overview, while extended risk and trade ratios live in an expandable
+drawer right beneath the primary risk highlights. The company P&L table shows a
+concise preview with an expand/collapse toggle and row count while search and
+filters cover every row. Chart hover uses one readout card aligned directly to
+the plot canvas and exact trading date.
 Each indicator button gives a short summary; **Learn more** opens that indicator's
 guide in the same report, with the formula and a calculation from this portfolio.
+In **PIT-38**, use the year selector to inspect Section C and dividend tax
+summaries or export the full FIFO and dividend breakdown to CSV.
 Report metadata, data-source notes and the non-advice disclaimer live in the
 header **About** popover.
 

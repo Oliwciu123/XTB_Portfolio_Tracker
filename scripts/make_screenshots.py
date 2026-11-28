@@ -191,6 +191,7 @@ def capture_report(
             }"""
         )
         page.locator("#overview-kpis h2").dblclick()
+        page.evaluate("() => window.getSelection && window.getSelection().removeAllRanges()")
         settled(page)
         page.mouse.move(2, 2)
         page.evaluate("window.scrollTo(0, 0)")
@@ -235,10 +236,11 @@ def capture_report(
         )
         section(page, "deposits")
         page.mouse.move(2, 2)
-        page.locator("#deposits").evaluate("el => el.scrollIntoView({block: 'start'})")
+        page.evaluate("window.scrollTo(0, 0)")
         page.screenshot(path=IMAGES / "deposits.png", animations="disabled")
         section(page, "pit38")
-        page.locator("#pit38").evaluate("el => el.scrollIntoView({block: 'start'})")
+        page.mouse.move(2, 2)
+        page.evaluate("window.scrollTo(0, 0)")
         page.screenshot(path=IMAGES / "pit38.png", animations="disabled")
         for plot_id in (
             "chart-nav",
@@ -251,7 +253,20 @@ def capture_report(
             "chart-sector",
         ):
             show_custom_hover(page, plot_id)
-        show_custom_hover(page, "chart-nav")
+        section(page, "overview")
+        page.evaluate("window.scrollTo(0, 0)")
+        page.wait_for_timeout(150)
+        nav_box = page.locator("#chart-nav .nsewdrag").bounding_box()
+        assert nav_box is not None
+        page.mouse.move(
+            nav_box["x"] + nav_box["width"] * 0.58, nav_box["y"] + nav_box["height"] * 0.42
+        )
+        page.wait_for_function(
+            """() => {
+                const card = document.getElementById('chart-hover-card');
+                return card && !card.hidden && card.querySelector('.chc-val');
+            }"""
+        )
         page.screenshot(path=IMAGES / "hover-readout.png", animations="disabled")
         if media_dir is not None:
             media_dir.mkdir(parents=True, exist_ok=True)
@@ -277,6 +292,53 @@ def capture_report(
             shoot_formulas(page, formula_dir, "mobile")
         assert not errors, f"JavaScript errors: {errors}"
         browser.close()
+
+
+def _capture_hwnd_print_window(hwnd: int, width: int, height: int) -> Image.Image:
+    """Capture a window client area via Win32 PrintWindow (PW_CLIENTONLY | PW_RENDERFULLCONTENT)."""
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+
+    class _BitmapInfoHeader(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+    hwnd_dc = user32.GetDC(hwnd)
+    mfc_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
+    old = gdi32.SelectObject(mfc_dc, bitmap)
+    try:
+        # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3 captures DirectComposition / WebView2.
+        if not user32.PrintWindow(hwnd, mfc_dc, 3):
+            raise RuntimeError("Win32 PrintWindow failed for target desktop window")
+        bmi = _BitmapInfoHeader()
+        bmi.biSize = ctypes.sizeof(_BitmapInfoHeader)
+        bmi.biWidth = width
+        bmi.biHeight = -height
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0
+        buf = ctypes.create_string_buffer(width * height * 4)
+        gdi32.GetDIBits(mfc_dc, bitmap, 0, height, buf, ctypes.byref(bmi), 0)
+    finally:
+        gdi32.SelectObject(mfc_dc, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(mfc_dc)
+        user32.ReleaseDC(hwnd, hwnd_dc)
+    return Image.frombuffer("RGBA", (width, height), buf, "raw", "BGRA", 0, 1).convert("RGB")
 
 
 def capture_native(demo: bool, executable: Path | None = None) -> None:
@@ -340,34 +402,38 @@ def capture_native(demo: bool, executable: Path | None = None) -> None:
             user32.GetWindowRect(hwnd, ctypes.byref(bounds))
             user32.GetClientRect(hwnd, ctypes.byref(client))
             user32.ClientToScreen(hwnd, ctypes.byref(origin))
-            from windows_capture import WindowsCapture
+            frame: Image.Image | None = None
+            try:
+                from windows_capture import WindowsCapture
 
-            frames: list[Image.Image] = []
-            received = threading.Event()
-            capture = WindowsCapture(window_hwnd=hwnd, cursor_capture=False)
+                frames: list[Image.Image] = []
+                received = threading.Event()
+                capture = WindowsCapture(window_hwnd=hwnd, cursor_capture=False)
 
-            @capture.event
-            def on_frame_arrived(frame, capture_control):
-                # WGC owns this HWND's pixels even if another app is in front.
-                frames.append(Image.fromarray(frame.frame_buffer[:, :, [2, 1, 0]].copy()))
-                received.set()
-                capture_control.stop()
+                @capture.event
+                def on_frame_arrived(captured, capture_control):
+                    # WGC owns this HWND's pixels even if another app is in front.
+                    frames.append(Image.fromarray(captured.frame_buffer[:, :, [2, 1, 0]].copy()))
+                    received.set()
+                    capture_control.stop()
 
-            @capture.event
-            def on_closed():
-                received.set()
+                @capture.event
+                def on_closed():
+                    received.set()
 
-            control = capture.start_free_threaded()
-            if not received.wait(timeout=20) or not frames:
-                control.stop()
-                raise RuntimeError("Windows Graphics Capture did not deliver the target window")
-            control.wait()
-            frame = frames[0]
-            # WGC excludes invisible resize borders: align the client to its bottom edge.
-            left = max(0, (frame.width - client.right) // 2)
-            top = max(0, frame.height - client.bottom - left)
-            frame = frame.crop((left, top, left + client.right, top + client.bottom))
-            assert max(ImageStat.Stat(frame.convert("RGB")).stddev) > 15, "Empty native capture"
+                control = capture.start_free_threaded()
+                if not received.wait(timeout=20) or not frames:
+                    control.stop()
+                    raise RuntimeError("Windows Graphics Capture did not deliver the target window")
+                control.wait()
+                raw = frames[0]
+                # WGC excludes invisible resize borders: align the client to its bottom edge.
+                left = max(0, (raw.width - client.right) // 2)
+                top = max(0, raw.height - client.bottom - left)
+                frame = raw.crop((left, top, left + client.right, top + client.bottom))
+            except Exception:
+                frame = _capture_hwnd_print_window(hwnd, client.right, client.bottom)
+            assert max(ImageStat.Stat(frame.convert("RGB")).stddev) > 10, "Empty native capture"
             frame.save(IMAGES / (name + ".png"))
             print(f"Captured real pywebview {name}: {frame.width}x{frame.height}")
         finally:

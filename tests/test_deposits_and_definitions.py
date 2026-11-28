@@ -215,6 +215,7 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "id='deposits'" in html
     assert 'id="chart-deposits"' in html
     assert "id='deposits-top10-table'" in html
+    assert "id='deposits-ops-table'" not in html
     assert "Operation details" not in html
     assert 'id="data-source-notice"' not in html
     assert "<footer>" not in html
@@ -223,18 +224,19 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "const POLL_INTERVAL_MS = 5000;" in html
     assert "id='metric-popover'" in html
     assert "id='chart-hover-card'" in html
+    assert "id='risk-details-drawer'" in html
     assert "data-metric-key='sharpe'" in html
     assert "data-metric-key='win_rate'" in html
     assert "data-metric-key='profit_factor'" in html
     assert "id='pit38'" in html
-    assert "id='pit38-fifo-table'" in html
-    assert "id='pit38-div-table'" in html
+    assert "id='pit38-fifo-table'" not in html
+    assert "id='pit38-div-table'" not in html
     assert "__METRIC_DEFINITIONS_JSON__" not in html
     assert "__INDICATOR_GUIDES_JSON__" not in html
     assert "__DEPOSITS_JSON__" not in html
     assert "__PIT38_JSON__" not in html
     assert "id='indicator-guide'" in html
-    assert "XTB Portfolio Tracker v1.3.1" in html
+    assert "XTB Portfolio Tracker v1.4.0" in html
     assert not re.search(r"""<script[^>]+src=['"]https?:""", html)
     assert not re.search(r"""<link[^>]+href=['"]https?:""", html)
 
@@ -375,20 +377,57 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
             ("chart-sector", "holdings"),
         ):
             assert_single_hover(plot_id, section)
+        # Verify hover coordinate accuracy at the exact left & right boundaries (no margin offset).
+        page.locator('[data-target="overview"]').click()
+        page.wait_for_timeout(200)
+        page.locator("#chart-nav").scroll_into_view_if_needed()
+        nav_drag = page.locator("#chart-nav .nsewdrag").first.bounding_box()
+        assert nav_drag is not None
+        page.mouse.move(nav_drag["x"], nav_drag["y"] + nav_drag["height"] * 0.5)
+        page.wait_for_function(
+            "() => (document.querySelector('#chart-hover-card .chc-date')?.textContent || '') === '01 Jan 2021'"
+        )
+        page.mouse.move(
+            nav_drag["x"] + nav_drag["width"],
+            nav_drag["y"] + nav_drag["height"] * 0.5,
+        )
+        page.wait_for_function(
+            "() => (document.querySelector('#chart-hover-card .chc-date')?.textContent || '') === '06 Nov 2026'"
+        )
+        page.locator('[data-target="benchmarks"]').click()
+        page.wait_for_timeout(200)
+        page.locator("#chart-benchmark").scroll_into_view_if_needed()
+        bench_drag = page.locator("#chart-benchmark .nsewdrag").first.bounding_box()
+        assert bench_drag is not None
+        page.mouse.move(bench_drag["x"], bench_drag["y"] + bench_drag["height"] * 0.5)
+        page.wait_for_function(
+            "() => (document.querySelector('#chart-hover-card .chc-date')?.textContent || '') === '01 Jan 2021'"
+        )
+
+        # Verify progressive disclosure drawer for detailed risk metrics
+        page.locator('[data-target="overview"]').click()
+        page.wait_for_timeout(200)
+        drawer = page.locator("#risk-details-drawer")
+        drawer.scroll_into_view_if_needed()
+        assert drawer.get_attribute("open") is None
+        drawer.locator("summary").click()
+        assert drawer.get_attribute("open") is not None
+        assert "Sortino ratio" in drawer.inner_text()
+        assert "Profit factor" in drawer.inner_text()
+        drawer.locator("summary").click()
         page.mouse.move(2, 2)
 
-        # 2. Deposit Analytics: collapsible preview (10 of 72 initially), no Operation details col
+        # 2. Deposit Analytics: Top 10 ranking & filters without the Deposit operations table
         page.locator('[data-target="deposits"]').click()
         assert page.locator("#deposits").is_visible()
-        dep_headers = page.locator("#deposits-ops-table thead th").all_inner_texts()
-        assert "Operation details" not in dep_headers
-        assert page.locator("#deposits-ops-table tbody tr:visible").count() == 10
-        assert (
-            "Showing 10 of 72 rows"
-            in page.locator("#deposits-ops-wrap .table-collapse-bar").inner_text()
+        assert page.locator("#deposits-ops-table").count() == 0
+        page.locator("#chart-deposits").scroll_into_view_if_needed()
+        dep_drag = page.locator("#chart-deposits .nsewdrag").first.bounding_box()
+        assert dep_drag is not None
+        page.mouse.move(dep_drag["x"] + 3, dep_drag["y"] + dep_drag["height"] * 0.5)
+        page.wait_for_function(
+            "() => (document.querySelector('#chart-hover-card .chc-date')?.textContent || '') === 'Jan 2021'"
         )
-        page.locator("#deposits-ops-wrap .table-expand-btn").click()
-        assert page.locator("#deposits-ops-table tbody tr:visible").count() == 72
 
         page.locator('[data-dep-year="2024"]').click()
         page.locator('[data-dep-year="2025"]').click()
@@ -401,8 +440,8 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         # Switch to calendar-month aggregation and filter down to March
         page.locator('[data-dep-grouping="calendar"]').click()
         page.locator('[data-dep-month="3"]').click()
-        ops_rows = page.locator("#deposits-ops-table tbody tr")
-        assert ops_rows.count() == 2  # Mar 2024 + Mar 2025
+        assert "Mar (all selected years)" in page.locator("#dep-scope-banner").inner_text()
+        assert "2 deposits" in page.locator("#dep-scope-banner").inner_text()
 
         deposits_plot = page.locator("#chart-deposits")
         plot_area = deposits_plot.locator(".nsewdrag").first
@@ -432,20 +471,14 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
             }""",
             arg=baseline,
         )
-        assert page.locator("#deposits-ops-table tbody tr").count() == 2
+        assert page.evaluate("() => (window.getSelection()?.toString() || '').trim() === ''")
+        assert "2 deposits" in page.locator("#dep-scope-banner").inner_text()
 
-        # 3. Polish PIT-38: collapsed FIFO table (5 of 11 rows in 2026 YTD) + expand/collapse
+        # 3. Polish PIT-38: streamlined tax summary cards without FIFO/dividend ledger tables
         page.locator('[data-target="pit38"]').click()
         assert page.locator("#pit38").is_visible()
-        assert page.locator("#pit38-fifo-table tbody tr:visible").count() == 5
-        assert (
-            "Showing 5 of 11 rows"
-            in page.locator("#pit38-fifo-wrap .table-collapse-bar").inner_text()
-        )
-        page.locator("#pit38-fifo-wrap .table-expand-btn").click()
-        assert page.locator("#pit38-fifo-table tbody tr:visible").count() == 11
-        page.locator("#pit38-fifo-wrap .table-expand-btn").click()
-        assert page.locator("#pit38-fifo-table tbody tr:visible").count() == 5
+        assert page.locator("#pit38-fifo-table").count() == 0
+        assert page.locator("#pit38-div-table").count() == 0
 
         cards_2026 = page.locator("#pit38-cards-wrap").inner_text()
         assert "2026 YTD estimate" in cards_2026
