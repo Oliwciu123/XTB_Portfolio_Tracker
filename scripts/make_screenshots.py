@@ -242,6 +242,10 @@ def capture_report(
         page.mouse.move(2, 2)
         page.evaluate("window.scrollTo(0, 0)")
         page.screenshot(path=IMAGES / "pit38.png", animations="disabled")
+        section(page, "ai")
+        page.mouse.move(2, 2)
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=IMAGES / "ai-insights.png", animations="disabled")
         for plot_id in (
             "chart-nav",
             "chart-deposits",

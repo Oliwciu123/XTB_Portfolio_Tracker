@@ -41,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Generate an offline report using fictional exports and market data in examples/.",
     )
+    parser.add_argument(
+        "--ai",
+        action="store_true",
+        help="Include an AI portfolio review using your local GOOGLE_API_KEY (default: gemini-4-hydrogen).",
+    )
     parser.epilog = "Desktop app (ZIP import): python -m xtb_analyzer.desktop"
     args = parser.parse_args(argv)
 
@@ -55,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             use_cache=not args.no_cache,
             refresh_latest=not args.no_live,
             market_data=MarketData.from_examples(data_dir) if args.demo else None,
+            include_ai=args.ai and not args.demo,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

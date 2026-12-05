@@ -12,21 +12,22 @@ from xtb_analyzer.returns import ReturnMeasures
 from xtb_analyzer.risk import monthly_returns
 
 CHART_COLORS = {
-    "nav": "#10b981",
-    "deposits": "#94a3b8",
-    "benchmark": "#60a5fa",
-    "benchmark_alt": "#a78bfa",
-    "benchmark_world": "#f59e0b",
-    "benchmark_sox": "#22d3ee",
-    "gain": "#10b981",
-    "loss": "#f43f5e",
-    "text": "#e4e4e7",
-    "muted": "#8b949e",
+    "nav": "#059669",
+    "deposits": "#6366f1",
+    "benchmark": "#2563eb",
+    "benchmark_alt": "#7c3aed",
+    "benchmark_world": "#ea580c",
+    "benchmark_sox": "#db2777",
+    "gain": "#059669",
+    "loss": "#e11d48",
+    "text": "#0f172a",
+    "muted": "#64748b",
 }
 
-CHART_TEMPLATE = go.layout.Template(pio.templates["plotly_dark"])
+CHART_TEMPLATE = go.layout.Template(pio.templates["plotly_white"])
 CHART_TEMPLATE.layout.xaxis.showgrid = False
-CHART_TEMPLATE.layout.yaxis.showgrid = False
+CHART_TEMPLATE.layout.yaxis.showgrid = True
+CHART_TEMPLATE.layout.yaxis.gridcolor = "rgba(15, 23, 42, 0.06)"
 
 CHART_LAYOUT = dict(
     template=CHART_TEMPLATE,
@@ -51,15 +52,15 @@ CHART_LAYOUT = dict(
         xanchor="center",
         x=0.5,
         bgcolor="rgba(0,0,0,0)",
-        font=dict(size=12, color="#a1a1aa"),
+        font=dict(size=12, color="#475569"),
     ),
     hoverlabel=dict(
-        bgcolor="#11141d",
-        bordercolor="rgba(255,255,255,0.12)",
+        bgcolor="#ffffff",
+        bordercolor="rgba(15, 23, 42, 0.14)",
         font=dict(
             family="'Segoe UI Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
             size=12.5,
-            color="#f8fafc",
+            color="#0f172a",
         ),
     ),
 )
@@ -74,18 +75,18 @@ PLOTLY_SHOW_CONFIG = {
 }
 
 PIE_COLORS = [
-    "#10b981",
-    "#60a5fa",
-    "#a78bfa",
-    "#f59e0b",
-    "#22d3ee",
-    "#f43f5e",
-    "#818cf8",
-    "#2dd4bf",
-    "#fb923c",
-    "#e879f9",
-    "#a3e635",
-    "#38bdf8",
+    "#4f46e5",  # royal indigo
+    "#059669",  # vibrant emerald
+    "#f59e0b",  # sunlit amber
+    "#e11d48",  # vivid rose
+    "#0284c7",  # bright sky blue
+    "#8b5cf6",  # amethyst violet
+    "#0d9488",  # rich teal
+    "#f97316",  # tangerine orange
+    "#db2777",  # magenta pink
+    "#65a30d",  # fresh lime
+    "#06b6d4",  # electric cyan
+    "#9333ea",  # deep purple
 ]
 
 
@@ -259,7 +260,7 @@ def _style_return_comparison_axes(fig: go.Figure, point_count: int) -> None:
         spikemode="across",
         spikesnap="cursor",
         spikethickness=1,
-        spikecolor="rgba(161, 161, 170, 0.38)",
+        spikecolor="rgba(79, 70, 229, 0.35)",
         spikedash="dot",
         tickformatstops=[
             dict(dtickrange=[None, 86400000], value="%d %b<br>%H:%M"),
@@ -269,19 +270,20 @@ def _style_return_comparison_axes(fig: go.Figure, point_count: int) -> None:
         ],
         tickangle=0,
         nticks=min(8, max(2, point_count)),
-        tickfont=dict(size=11.5, color="#8b949e"),
-        linecolor="rgba(255, 255, 255, 0.1)",
+        tickfont=dict(size=11.5, color="#475569"),
+        linecolor="rgba(15, 23, 42, 0.14)",
         mirror=False,
     )
     fig.update_yaxes(
-        showgrid=False,
+        showgrid=True,
+        gridcolor="rgba(15, 23, 42, 0.06)",
         ticksuffix="%",
         tickformat=".0f",
-        tickfont=dict(size=11.5, color="#8b949e"),
+        tickfont=dict(size=11.5, color="#475569"),
         zeroline=True,
-        zerolinecolor="rgba(255, 255, 255, 0.16)",
-        zerolinewidth=1,
-        linecolor="rgba(255, 255, 255, 0.1)",
+        zerolinecolor="rgba(15, 23, 42, 0.22)",
+        zerolinewidth=1.2,
+        linecolor="rgba(15, 23, 42, 0.14)",
         mirror=False,
     )
 
@@ -311,7 +313,7 @@ def build_return_comparison_figure(
             mode="lines",
             line=dict(color=CHART_COLORS["nav"], width=3, shape="linear"),
             fill="tozeroy",
-            fillcolor="rgba(52, 211, 153, 0.08)",
+            fillcolor="rgba(16, 185, 129, 0.12)",
             hovertemplate=HOVER_RETURN,
             visible=True,
         )
@@ -442,9 +444,9 @@ def plot_nav_with_deposits(nav: pd.DataFrame, currency: str = "pln") -> go.Figur
             name="Net contributions",
             meta="Net contributions",
             mode="lines",
-            line=dict(color="rgba(148, 163, 184, 0.72)", width=1.8, dash="dot", shape="hv"),
+            line=dict(color="rgba(99, 102, 241, 0.78)", width=2.0, dash="dot", shape="hv"),
             fill="tozeroy",
-            fillcolor="rgba(148, 163, 184, 0.04)",
+            fillcolor="rgba(99, 102, 241, 0.05)",
             hovertemplate=f"<b>%{{meta}}</b>: <b>%{{y:,.2f}} {curr_lbl}</b><extra></extra>",
         )
     )
@@ -457,7 +459,7 @@ def plot_nav_with_deposits(nav: pd.DataFrame, currency: str = "pln") -> go.Figur
             mode="lines",
             line=dict(color=CHART_COLORS["nav"], width=2.8),
             fill="tozeroy",
-            fillcolor="rgba(16, 185, 129, 0.09)",
+            fillcolor="rgba(16, 185, 129, 0.14)",
             hovertemplate=f"<b>%{{meta}}</b>: <b>%{{y:,.2f}} {curr_lbl}</b><extra></extra>",
         )
     )
@@ -488,7 +490,7 @@ def plot_nav_with_deposits(nav: pd.DataFrame, currency: str = "pln") -> go.Figur
         spikemode="across",
         spikesnap="cursor",
         spikethickness=1,
-        spikecolor="rgba(161, 161, 170, 0.38)",
+        spikecolor="rgba(79, 70, 229, 0.35)",
         spikedash="dot",
         tickformatstops=[
             dict(dtickrange=[None, 86400000], value="%d %b<br>%H:%M"),
@@ -498,15 +500,16 @@ def plot_nav_with_deposits(nav: pd.DataFrame, currency: str = "pln") -> go.Figur
         ],
         tickangle=0,
         nticks=min(8, max(2, len(view))),
-        tickfont=dict(size=11.5, color="#8b949e"),
-        linecolor="rgba(255, 255, 255, 0.1)",
+        tickfont=dict(size=11.5, color="#475569"),
+        linecolor="rgba(15, 23, 42, 0.14)",
         mirror=False,
     )
     fig.update_yaxes(
-        showgrid=False,
+        showgrid=True,
+        gridcolor="rgba(15, 23, 42, 0.06)",
         tickformat=",.0f",
-        tickfont=dict(size=11.5, color="#8b949e"),
-        linecolor="rgba(255, 255, 255, 0.1)",
+        tickfont=dict(size=11.5, color="#475569"),
+        linecolor="rgba(15, 23, 42, 0.14)",
         zeroline=False,
     )
     return fig
@@ -651,8 +654,8 @@ def plot_conversion_losses(losses: pd.DataFrame, summary: dict[str, float]) -> g
         go.Table(
             header=dict(
                 values=["Metric", "Value"],
-                fill_color="#232a36",
-                font=dict(color=CHART_COLORS["muted"], size=12),
+                fill_color="#f1f5f9",
+                font=dict(color="#475569", size=12),
                 align="left",
                 height=32,
             ),
@@ -669,7 +672,7 @@ def plot_conversion_losses(losses: pd.DataFrame, summary: dict[str, float]) -> g
                         f"{summary['total_loss_pln']:.2f} PLN",
                     ],
                 ],
-                fill_color="#10151d",
+                fill_color="#ffffff",
                 font=dict(color=CHART_COLORS["text"], size=13),
                 align="left",
                 height=30,
@@ -786,20 +789,20 @@ def plot_monthly_returns_heatmap(daily_returns: pd.Series, currency: str = "pln"
             y=[str(year) for year in pivot.index],
             text=text,
             texttemplate="%{text}",
-            textfont=dict(size=12, color="#f4f4f5"),
+            textfont=dict(size=12, color="#0f172a"),
             zmin=-max_abs,
             zmax=max_abs,
             xgap=4,
             ygap=4,
             colorscale=[
-                [0.0, "#9f1239"],
-                [0.42, "#4c1d2e"],
-                [0.5, "#1a1f2e"],
-                [0.58, "#0f3d33"],
-                [1.0, "#059669"],
+                [0.0, "#fb7185"],
+                [0.32, "#fecdd3"],
+                [0.5, "#f1f5f9"],
+                [0.68, "#a7f3d0"],
+                [1.0, "#34d399"],
             ],
             hovertemplate="%{y} %{x}<br><b>%{z:+.2f}%</b><extra></extra>",
-            colorbar=dict(ticksuffix="%", tickfont=dict(size=11, color="#8b949e"), thickness=12),
+            colorbar=dict(ticksuffix="%", tickfont=dict(size=11, color="#475569"), thickness=12),
         )
     )
     fig.update_layout(
@@ -812,8 +815,10 @@ def plot_monthly_returns_heatmap(daily_returns: pd.Series, currency: str = "pln"
             "margin": dict(l=56, r=32, t=64, b=36),
         }
     )
-    fig.update_xaxes(tickfont=dict(size=11.5, color="#a1a1aa"))
-    fig.update_yaxes(autorange="reversed", tickfont=dict(size=11.5, color="#a1a1aa"))
+    fig.update_xaxes(tickfont=dict(size=11.5, color="#334155"))
+    fig.update_yaxes(
+        autorange="reversed", showgrid=False, tickfont=dict(size=11.5, color="#334155")
+    )
     return fig
 
 
@@ -895,11 +900,11 @@ def plot_allocation_donut(
             textposition="inside",
             insidetextorientation="horizontal",
             textfont=dict(
-                size=12.5,
-                color="#090b10",
+                size=12,
+                color="#ffffff",
                 family="'Segoe UI Variable', 'Inter', -apple-system, 'Segoe UI', sans-serif",
             ),
-            marker=dict(colors=colors, line=dict(color="#0c0f17", width=2.5)),
+            marker=dict(colors=colors, line=dict(color="#ffffff", width=2.5)),
             domain=dict(x=[0.0, 0.58], y=[0.06, 0.94]),
             hovertemplate="<b>%{label}</b><br>%{value:,.0f} PLN (%{percent})<extra></extra>",
         )
@@ -963,7 +968,7 @@ def plot_holdings_allocation(positions: pd.DataFrame, top_n: int = 10) -> go.Fig
         {
             **CHART_LAYOUT,
             "title": dict(
-                text=f"Allocation by holding<br><sup style='color:#94a3b8'>Total {_format_decimal(total, 0)} PLN</sup>",
+                text=f"Allocation by holding<br><sup style='color:#64748b'>Total {_format_decimal(total, 0)} PLN</sup>",
                 x=0.5,
                 xanchor="center",
             ),
@@ -1122,8 +1127,8 @@ def plot_company_pnl(company_pnl: pd.DataFrame, currency: str = "pln") -> go.Fig
             "title": dict(
                 text=(
                     f"Company performance ({curr_label})<br>"
-                    f"<sup style='color:#94a3b8'>Gains: <b style='color:#34d399'>+{_format_decimal(total_profit, 2)} {curr_label}</b> | "
-                    f"Losses: <b style='color:#f87171'>{_format_decimal(total_loss, 2)} {curr_label}</b> | "
+                    f"<sup style='color:#64748b'>Gains: <b style='color:#059669'>+{_format_decimal(total_profit, 2)} {curr_label}</b> | "
+                    f"Losses: <b style='color:#e11d48'>{_format_decimal(total_loss, 2)} {curr_label}</b> | "
                     f"Net company P&L: <b>{'+' if net_total >= 0 else ''}{_format_decimal(net_total, 2)} {curr_label}</b></sup>"
                 ),
                 x=0.5,
@@ -1136,10 +1141,13 @@ def plot_company_pnl(company_pnl: pd.DataFrame, currency: str = "pln") -> go.Fig
                 title=f"Total profit / loss ({curr_label}) – realized + unrealized",
                 range=[left_pad, right_pad],
                 zeroline=True,
-                zerolinecolor="rgba(148, 163, 184, 0.55)",
+                zerolinecolor="rgba(15, 23, 42, 0.25)",
                 zerolinewidth=1.5,
+                gridcolor="rgba(15, 23, 42, 0.06)",
             ),
-            "yaxis": dict(title="", automargin=True, tickfont=dict(size=13)),
+            "yaxis": dict(
+                title="", showgrid=False, automargin=True, tickfont=dict(size=13, color="#0f172a")
+            ),
         }
     )
     return fig
@@ -1200,12 +1208,24 @@ def plot_monthly_deposits(
         )
         scope_label = "Chronological monthly deposits · click any bar to inspect"
 
+    dep_palette = [
+        "#4f46e5",
+        "#0284c7",
+        "#0d9488",
+        "#059669",
+        "#7c3aed",
+        "#2563eb",
+    ]
+    bar_colors = [
+        dep_palette[idx % len(dep_palette)] if by_calendar_month else "#4f46e5"
+        for idx in range(len(x_vals))
+    ]
     fig = go.Figure(
         go.Bar(
             x=x_vals,
             y=agg["total_amount"].astype(float).tolist(),
             name=f"Deposits ({curr_label})",
-            marker=dict(color="#38bdf8", line=dict(width=0), cornerradius=6),
+            marker=dict(color=bar_colors, line=dict(width=0), cornerradius=6),
             customdata=customdata,
             hovertemplate=hover,
         )
@@ -1217,7 +1237,7 @@ def plot_monthly_deposits(
             "title": dict(
                 text=(
                     f"Monthly deposited capital ({curr_label})<br>"
-                    f"<sup style='color:#8b949e'>{scope_label} | "
+                    f"<sup style='color:#64748b'>{scope_label} | "
                     f"Total: <b>{_format_decimal(total_deposited, 2)} {curr_label}</b> | "
                     f"Avg active month: <b>{_format_decimal(avg_monthly, 2)} {curr_label}</b> | "
                     f"Deposits: <b>{total_ops}</b></sup>"
@@ -1231,16 +1251,18 @@ def plot_monthly_deposits(
             "yaxis": dict(
                 title=f"Deposited ({curr_label})",
                 tickformat=",.0f",
-                tickfont=dict(size=11.5, color="#8b949e"),
+                tickfont=dict(size=11.5, color="#475569"),
+                gridcolor="rgba(15, 23, 42, 0.06)",
                 zeroline=True,
-                zerolinecolor="rgba(255, 255, 255, 0.14)",
+                zerolinecolor="rgba(15, 23, 42, 0.16)",
             ),
             "xaxis": dict(
                 title="",
                 type="category",
+                showgrid=False,
                 tickangle=-35 if not by_calendar_month and len(x_vals) > 18 else 0,
                 nticks=14 if not by_calendar_month else 12,
-                tickfont=dict(size=11.5, color="#8b949e"),
+                tickfont=dict(size=11.5, color="#475569"),
             ),
         }
     )

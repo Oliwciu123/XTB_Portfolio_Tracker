@@ -26,22 +26,22 @@ from xtb_analyzer.paths import (
 from xtb_analyzer.session import report_from_zip_path
 from xtb_analyzer.zip_import import ZipImportError
 
-# Modern obsidian fintech palette matching the interactive inner report UI
-BG = "#080a0f"
-SURFACE = "#0e1118"
-CARD = "#121621"
-CARD_HOVER = "#171c2b"
-BORDER = "#232838"
-FG = "#f4f4f5"
-MUTED = "#8b949e"
-ACCENT = "#10b981"
-ACCENT_SOFT = "#34d399"
-ACCENT_ACTIVE = "#059669"
-ACCENT_HOVER = "#6366f1"
-DROP_BG = "#10141f"
-DROP_BORDER = "#273046"
-DROP_HOVER_BG = "#151b2b"
-DROP_HOVER_BORDER = "#10b981"
+# Vibrant light fintech palette matching the interactive inner report UI
+BG = "#f4f7fc"
+SURFACE = "#ffffff"
+CARD = "#ffffff"
+CARD_HOVER = "#f8fafc"
+BORDER = "#cbd5e1"
+FG = "#0f172a"
+MUTED = "#64748b"
+ACCENT = "#4f46e5"
+ACCENT_SOFT = "#6366f1"
+ACCENT_ACTIVE = "#4338ca"
+ACCENT_HOVER = "#059669"
+DROP_BG = "#ffffff"
+DROP_BORDER = "#a5b4fc"
+DROP_HOVER_BG = "#eef2ff"
+DROP_HOVER_BORDER = "#4f46e5"
 
 _BRACED_PATH = re.compile(r"\{([^{}]+)\}")
 _QUOTED_OR_TOKEN = re.compile(r'"[^"]+"|\S+')
@@ -103,10 +103,11 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     width: 100%;
     height: 100%;
     background:
-      radial-gradient(ellipse 68% 45% at 50% 0%, rgba(16, 185, 129, 0.09) 0%, transparent 62%),
-      radial-gradient(ellipse 50% 38% at 85% 95%, rgba(99, 102, 241, 0.08) 0%, transparent 58%),
-      #080a0f;
-    color: #f4f4f5;
+      radial-gradient(ellipse 68% 48% at 15% 0%, rgba(99, 102, 241, 0.16) 0%, transparent 58%),
+      radial-gradient(ellipse 60% 44% at 88% 8%, rgba(16, 185, 129, 0.15) 0%, transparent 56%),
+      radial-gradient(ellipse 52% 40% at 50% 100%, rgba(236, 72, 153, 0.1) 0%, transparent 56%),
+      #f4f7fc;
+    color: #0f172a;
     font-family: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
@@ -120,67 +121,66 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .upload-card {
     width: 100%;
-    max-width: 560px;
+    max-width: 580px;
     text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
   }
   .brand-badge {
-    width: 52px;
-    height: 52px;
-    border-radius: 15px;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(99, 102, 241, 0.22) 100%);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    box-shadow: 0 14px 32px -12px rgba(16, 185, 129, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, #4f46e5 0%, #0284c7 52%, #059669 100%);
+    box-shadow: 0 14px 28px -10px rgba(79, 70, 229, 0.5);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #34d399;
+    color: #ffffff;
     margin-bottom: 18px;
   }
   .upload-title {
     margin: 0 0 8px;
-    font-size: 29px;
-    font-weight: 700;
+    font-size: 30px;
+    font-weight: 750;
     letter-spacing: -0.03em;
-    color: #f8fafc;
+    color: #0f172a;
   }
   .upload-subtitle {
     margin: 0 0 26px;
     font-size: 14.5px;
-    color: #8b949e;
+    color: #475569;
     line-height: 1.5;
   }
   .dropzone {
     width: 100%;
-    background: linear-gradient(180deg, rgba(18, 22, 33, 0.92) 0%, rgba(13, 16, 25, 0.96) 100%);
-    border: 1.5px dashed rgba(255, 255, 255, 0.16);
-    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.95);
+    border: 2px dashed rgba(79, 70, 229, 0.3);
+    border-radius: 22px;
     padding: 44px 32px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 24px 48px -24px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 24px 48px -22px rgba(79, 70, 229, 0.18);
     transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   }
   .dropzone:hover,
   .dropzone.drag-active {
-    border-color: rgba(16, 185, 129, 0.65);
+    border-color: #4f46e5;
     background:
-      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(16, 185, 129, 0.1) 0%, transparent 70%),
-      linear-gradient(180deg, rgba(22, 28, 42, 0.96) 0%, rgba(15, 19, 29, 0.98) 100%);
-    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2), 0 26px 52px -22px rgba(0, 0, 0, 0.9);
-    transform: translateY(-1px);
+      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(99, 102, 241, 0.09) 0%, transparent 70%),
+      #ffffff;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14), 0 26px 50px -20px rgba(79, 70, 229, 0.26);
+    transform: translateY(-2px);
   }
   .dropzone-icon-wrap {
-    width: 54px;
-    height: 54px;
-    border-radius: 14px;
-    background: rgba(16, 185, 129, 0.1);
-    border: 1px solid rgba(16, 185, 129, 0.24);
+    width: 56px;
+    height: 56px;
+    border-radius: 15px;
+    background: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
+    border: 1px solid rgba(79, 70, 229, 0.22);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -190,43 +190,43 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   .dropzone-icon {
     width: 28px;
     height: 28px;
-    color: #34d399;
+    color: #4f46e5;
   }
   .dropzone:hover .dropzone-icon-wrap,
   .dropzone.drag-active .dropzone-icon-wrap {
     transform: translateY(-2px);
-    background: rgba(16, 185, 129, 0.16);
+    background: linear-gradient(135deg, #e0e7ff 0%, #d1fae5 100%);
   }
   .dropzone-heading {
     margin: 0 0 6px;
     font-size: 18px;
-    font-weight: 650;
+    font-weight: 700;
     letter-spacing: -0.015em;
-    color: #f4f4f5;
+    color: #0f172a;
   }
   .dropzone-hint {
     margin: 0 0 22px;
     font-size: 13.5px;
-    color: #8b949e;
+    color: #64748b;
   }
   .dropzone-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(180deg, #10b981 0%, #059669 100%);
-    color: #04130d;
+    background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
+    color: #ffffff;
     border: none;
-    border-radius: 10px;
-    padding: 10px 24px;
+    border-radius: 11px;
+    padding: 11px 26px;
     font-size: 13.5px;
     font-weight: 700;
     font-family: inherit;
     cursor: pointer;
-    box-shadow: 0 8px 22px -6px rgba(16, 185, 129, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: 0 10px 22px -8px rgba(124, 58, 237, 0.55);
     transition: filter 0.18s ease, transform 0.18s ease;
   }
   .dropzone-btn:hover {
-    filter: brightness(1.08);
+    filter: brightness(1.07);
     transform: translateY(-1px);
   }
   .feature-pills {
@@ -238,13 +238,19 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .feature-pill {
     font-size: 12px;
-    font-weight: 500;
-    color: #a1a1aa;
-    background: rgba(255, 255, 255, 0.035);
-    border: 1px solid rgba(255, 255, 255, 0.075);
+    font-weight: 650;
+    color: #334155;
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.1);
     border-radius: 999px;
-    padding: 5px 12px;
+    padding: 5px 13px;
+    box-shadow: 0 2px 6px -3px rgba(15, 23, 42, 0.08);
   }
+  .feature-pill:nth-child(1) { color: #3730a3; background: #eef2ff; border-color: #c7d2fe; }
+  .feature-pill:nth-child(2) { color: #065f46; background: #ecfdf5; border-color: #a7f3d0; }
+  .feature-pill:nth-child(3) { color: #9f1239; background: #fff1f2; border-color: #fecdd3; }
+  .feature-pill:nth-child(4) { color: #6d28d9; background: #f5f3ff; border-color: #ddd6fe; }
+  .feature-pill:nth-child(5) { color: #075985; background: #f0f9ff; border-color: #bae6fd; }
   .progress-wrap {
     width: 100%;
     margin-top: 22px;
@@ -258,26 +264,27 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .progress-track {
     width: 100%;
-    height: 7px;
-    background: #0e1118;
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    height: 8px;
+    background: #e2e8f0;
+    border: 1px solid rgba(15, 23, 42, 0.08);
     border-radius: 999px;
     overflow: hidden;
   }
   .progress-bar {
     width: 12%;
     height: 100%;
-    background: linear-gradient(90deg, #10b981, #6366f1);
+    background: linear-gradient(90deg, #4f46e5, #059669, #db2777);
     border-radius: 999px;
     transition: width 0.25s ease;
   }
   .status-text {
     font-size: 13px;
-    color: #a1a1aa;
+    color: #475569;
+    font-weight: 500;
     margin: 0;
   }
   .status-text.error {
-    color: #fb7185;
+    color: #be123c;
   }
 </style>
 </head>
@@ -311,6 +318,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
         <span class="feature-pill">PLN · USD · EUR</span>
         <span class="feature-pill">TWR &amp; XIRR</span>
         <span class="feature-pill">PIT-38 FIFO</span>
+        <span class="feature-pill">AI Insights</span>
         <span class="feature-pill">Local &amp; private</span>
       </div>
 
@@ -650,6 +658,77 @@ class _LiveReportBridge:
                 return payload
             except Exception as exc:
                 return {"error": str(exc)}
+
+    def _current_ai_context(self, currency: str = "pln") -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import build_portfolio_ai_context
+        from xtb_analyzer.report import collect_report_data
+
+        curr = (currency or self._currency or "pln").lower()
+        if self._last_data is not None and self._last_data.currency == curr:
+            return build_portfolio_ai_context(self._last_data)
+        accounts = self._load_cached_accounts()
+        if not accounts:
+            raise ValueError("No XTB account exports have been loaded.")
+        data = collect_report_data(accounts, currency=curr, use_cache=True, refresh_latest=False)
+        self._last_data = data
+        return build_portfolio_ai_context(data)
+
+    def get_ai_status(self) -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import ai_config_status
+
+        return {"ok": True, "status": ai_config_status()}
+
+    def save_ai_config(self, api_key: str, model: str = "") -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import save_local_ai_config
+
+        try:
+            status = save_local_ai_config(api_key=api_key, model=model or None)
+            return {"ok": True, "status": status}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def clear_ai_config(self) -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import clear_local_ai_config
+
+        try:
+            status = clear_local_ai_config()
+            return {"ok": True, "status": status}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def generate_ai_analysis(
+        self, model: str = "", language: str = "en", currency: str = "pln"
+    ) -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import generate_portfolio_ai_analysis
+
+        with self._live_lock:
+            try:
+                context = self._current_ai_context(currency)
+                analysis = generate_portfolio_ai_analysis(
+                    context, model=model or None, language=language or "en"
+                )
+                return {"ok": True, "analysis": analysis}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def ask_ai_question(
+        self,
+        question: str,
+        model: str = "",
+        history: list[dict[str, str]] | None = None,
+        currency: str = "pln",
+    ) -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import ask_portfolio_ai_question
+
+        with self._live_lock:
+            try:
+                context = self._current_ai_context(currency)
+                result = ask_portfolio_ai_question(
+                    context, question, history=history, model=model or None
+                )
+                return {"ok": True, **result}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
 
 def _capture_readiness(window, ready_file: Path | None, report: bool) -> None:

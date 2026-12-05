@@ -56,6 +56,26 @@ summaries or export the full FIFO and dividend breakdown to CSV.
 Report metadata, data-source notes and the non-advice disclaimer live in the
 header **About** popover.
 
+## AI Portfolio Insights (optional, Bring Your Own Key)
+
+The **AI Insights** tab generates a structured review of your portfolio's
+composition, strengths, weaknesses, and allocation relative to Poland's broad
+**WIG** index, plus an interactive Q&A box (English or Polish).
+
+- **No shared API key is shipped** in the repository or packaged desktop builds.
+- To enable live AI analysis for free, create a Google AI Studio key at
+  `aistudio.google.com/apikey` (free tier supports **Gemini 4 Hydrogen**).
+- Configure your key in either of two private ways:
+  1. **Desktop UI:** open **AI Insights → API Key Settings**, paste your key,
+     and click **Save Key** (stored locally in your user app-data directory,
+     never written into HTML reports).
+  2. **Environment / `.env`:** copy `.env.example` to `.env` (gitignored) and
+     set `GOOGLE_API_KEY=...`.
+- For CLI reports, pass `--ai` (`uv run xtb-analyzer --data-dir data --ai`) to
+  embed the generated review text into `output/report.html` (your API key is
+  never written to the file). In `--demo` mode, an offline structural preview is
+  rendered with zero network calls.
+
 ## Share a Windows desktop build
 
 On Windows, install uv, then run `build_windows.bat`. It builds a PyInstaller

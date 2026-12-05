@@ -235,8 +235,10 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "__INDICATOR_GUIDES_JSON__" not in html
     assert "__DEPOSITS_JSON__" not in html
     assert "__PIT38_JSON__" not in html
+    assert "__AI_CONTEXT_JSON__" not in html
+    assert "id='ai'" in html
     assert "id='indicator-guide'" in html
-    assert "XTB Portfolio Tracker v1.4.0" in html
+    assert "XTB Portfolio Tracker v1.5.0" in html
     assert not re.search(r"""<script[^>]+src=['"]https?:""", html)
     assert not re.search(r"""<link[^>]+href=['"]https?:""", html)
 
@@ -488,6 +490,24 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         cards_2024 = page.locator("#pit38-cards-wrap").inner_text()
         assert "-712.72 PLN" in cards_2024
         assert "35.82 PLN" in cards_2024
+
+        # 4. AI Portfolio Insights tab: deterministic demo preview + BYOK settings drawer
+        page.locator('[data-target="ai"]').click()
+        assert page.locator("#ai").is_visible()
+        ai_txt = page.locator("#ai-analysis-output").inner_text()
+        assert "Portfolio Structure" in ai_txt
+        assert "Allocation vs. WIG Index" in ai_txt
+        assert "Key Strengths" in ai_txt
+        assert "Weaknesses & Risk Blind Spots" in ai_txt
+        assert page.locator("#ai-settings-drawer").is_hidden()
+        page.locator("#ai-settings-toggle").click()
+        assert page.locator("#ai-settings-drawer").is_visible()
+        assert "aistudio.google.com/apikey" in page.locator("#ai-settings-drawer").inner_text()
+        page.locator("#ai-settings-toggle").click()
+        assert page.locator("#ai-settings-drawer").is_hidden()
+
+        # Switch back to PIT-38 for mobile modal check
+        page.locator('[data-target="pit38"]').click()
 
         # Mobile viewport usability check for metric definition modal
         page.set_viewport_size({"width": 390, "height": 844})
