@@ -452,6 +452,7 @@ class _LiveReportBridge:
         self._report_url = ""
         self._custom_tickers: set[str] = set()
         self._last_data = None
+        self._last_radar: dict[str, object] | None = None
         self._cached_accounts_key: tuple | None = None
         self._cached_accounts: list | None = None
         self._live_lock = threading.Lock()
@@ -599,7 +600,9 @@ class _LiveReportBridge:
                 currency=currency,
                 use_cache=True,
                 refresh_latest=True,
+                fetch_radar=False,
             )
+            data.radar = self._last_radar
             self._last_data = data
             return build_live_payload(data, sorted(self._custom_tickers))
         finally:
@@ -625,6 +628,8 @@ class _LiveReportBridge:
                     refresh_latest=False,
                 )
                 self._last_data = data
+                if data.radar is not None:
+                    self._last_radar = data.radar
                 if self._html_path is not None:
                     self._html_path.write_text(render_html_report(data), encoding="utf-8")
                 return {"ok": True, "currency": currency}
@@ -659,30 +664,58 @@ class _LiveReportBridge:
             except Exception as exc:
                 return {"error": str(exc)}
 
-    def _current_ai_context(self, currency: str = "pln") -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import build_portfolio_ai_context
+    def _ensure_report_data(self, currency: str = "pln"):
         from xtb_analyzer.report import collect_report_data
 
         curr = (currency or self._currency or "pln").lower()
         if self._last_data is not None and self._last_data.currency == curr:
-            return build_portfolio_ai_context(self._last_data)
+            return self._last_data
         accounts = self._load_cached_accounts()
         if not accounts:
             raise ValueError("No XTB account exports have been loaded.")
         data = collect_report_data(accounts, currency=curr, use_cache=True, refresh_latest=False)
         self._last_data = data
-        return build_portfolio_ai_context(data)
+        if data.radar is not None:
+            self._last_radar = data.radar
+        return data
+
+    def _current_ai_context(self, currency: str = "pln") -> dict[str, object]:
+        from xtb_analyzer.ai_advisor import build_portfolio_ai_context
+        from xtb_analyzer.enrichment import fetch_earnings_revisions_radar
+
+        curr = (currency or self._currency or "pln").lower()
+        data = self._ensure_report_data(curr)
+        radar = self._last_radar or data.radar
+        if radar is None and not data.is_demo and not data.positions.empty:
+            try:
+                radar = fetch_earnings_revisions_radar(
+                    data.positions, currency=curr, use_cache=True, force_refresh=False
+                )
+                data.radar = radar
+                self._last_radar = radar
+            except Exception:
+                radar = None
+        return build_portfolio_ai_context(data, radar=radar)
 
     def get_ai_status(self) -> dict[str, object]:
         from xtb_analyzer.ai_advisor import ai_config_status
 
         return {"ok": True, "status": ai_config_status()}
 
-    def save_ai_config(self, api_key: str, model: str = "") -> dict[str, object]:
+    def save_ai_config(
+        self,
+        api_key: str | None = None,
+        model: str = "",
+        finnhub_api_key: str | None = None,
+    ) -> dict[str, object]:
         from xtb_analyzer.ai_advisor import save_local_ai_config
 
         try:
-            status = save_local_ai_config(api_key=api_key, model=model or None)
+            status = save_local_ai_config(
+                api_key=api_key,
+                model=model or None,
+                finnhub_api_key=finnhub_api_key,
+            )
             return {"ok": True, "status": status}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -695,6 +728,32 @@ class _LiveReportBridge:
             return {"ok": True, "status": status}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def refresh_ai_radar(self, currency: str = "pln") -> dict[str, object]:
+        from xtb_analyzer.enrichment import (
+            fetch_earnings_revisions_radar,
+            summarize_radar_for_ai,
+        )
+
+        with self._live_lock:
+            try:
+                curr = (currency or self._currency or "pln").lower()
+                data = self._ensure_report_data(curr)
+                radar = fetch_earnings_revisions_radar(
+                    data.positions,
+                    currency=curr,
+                    use_cache=True,
+                    force_refresh=True,
+                )
+                data.radar = radar
+                self._last_radar = radar
+                return {
+                    "ok": True,
+                    "radar": radar,
+                    "external_enrichment": summarize_radar_for_ai(radar),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
     def generate_ai_analysis(
         self, model: str = "", language: str = "en", currency: str = "pln"
@@ -717,6 +776,7 @@ class _LiveReportBridge:
         model: str = "",
         history: list[dict[str, str]] | None = None,
         currency: str = "pln",
+        language: str = "en",
     ) -> dict[str, object]:
         from xtb_analyzer.ai_advisor import ask_portfolio_ai_question
 
@@ -724,7 +784,11 @@ class _LiveReportBridge:
             try:
                 context = self._current_ai_context(currency)
                 result = ask_portfolio_ai_question(
-                    context, question, history=history, model=model or None
+                    context,
+                    question,
+                    history=history,
+                    model=model or None,
+                    language=language or None,
                 )
                 return {"ok": True, **result}
             except Exception as exc:

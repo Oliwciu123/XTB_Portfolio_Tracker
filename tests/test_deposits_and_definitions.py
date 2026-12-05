@@ -236,9 +236,13 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "__DEPOSITS_JSON__" not in html
     assert "__PIT38_JSON__" not in html
     assert "__AI_CONTEXT_JSON__" not in html
+    assert "__AI_RADAR_JSON__" not in html
+    assert "__STRESS_DATA_JSON__" not in html
     assert "id='ai'" in html
+    assert "id='ai-radar-panel'" in html
+    assert "id='ai-stress-panel'" in html
     assert "id='indicator-guide'" in html
-    assert "XTB Portfolio Tracker v1.5.0" in html
+    assert "XTB Portfolio Tracker v1.6.0" in html
     assert not re.search(r"""<script[^>]+src=['"]https?:""", html)
     assert not re.search(r"""<link[^>]+href=['"]https?:""", html)
 
@@ -491,17 +495,43 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert "-712.72 PLN" in cards_2024
         assert "35.82 PLN" in cards_2024
 
-        # 4. AI Portfolio Insights tab: deterministic demo preview + BYOK settings drawer
+        # 4. AI Portfolio Insights tab: single-column summary, Radar, What-If Stress Test & BYOK drawer
         page.locator('[data-target="ai"]').click()
         assert page.locator("#ai").is_visible()
+        ai_panel_txt = page.locator("#ai").inner_text()
+        assert "GPW / WIG overlap" not in ai_panel_txt
+        assert "Foreign currency share" not in ai_panel_txt
+        assert "Allocation vs. WIG Index" not in ai_panel_txt
         ai_txt = page.locator("#ai-analysis-output").inner_text()
         assert "Portfolio Structure" in ai_txt
-        assert "Allocation vs. WIG Index" in ai_txt
         assert "Key Strengths" in ai_txt
-        assert "Weaknesses & Risk Blind Spots" in ai_txt
+        assert "Weaknesses & Risks" in ai_txt
+        assert "Earnings, Analyst Targets & News" in ai_txt
+
+        # Radar table & headlines render cleanly
+        assert page.locator("#radar-table tbody tr").count() >= 1
+        assert page.locator("#radar-news-wrap .radar-news-item").count() >= 1
+
+        # Interactive What-If Stress Test updates NAV & impact live on preset click and resets cleanly
+        baseline_nav = page.locator("#stress-projected-nav").inner_text()
+        page.locator('[data-stress-preset="correction"]').click()
+        stressed_nav = page.locator("#stress-projected-nav").inner_text()
+        assert stressed_nav != baseline_nav
+        assert (
+            "-" in page.locator("#stress-impact-val").inner_text()
+            or "−" in page.locator("#stress-impact-val").inner_text()
+        )
+        assert "stat-neg" in (page.locator("#stress-impact-card").get_attribute("class") or "")
+        assert page.locator("#stress-breakdown-table tbody tr").count() >= 1
+        page.locator("#stress-reset-btn").click()
+        assert page.locator("#stress-projected-nav").inner_text() == baseline_nav
+
+        # BYOK drawer holds both Google AI Studio & optional Finnhub inputs
         assert page.locator("#ai-settings-drawer").is_hidden()
         page.locator("#ai-settings-toggle").click()
         assert page.locator("#ai-settings-drawer").is_visible()
+        assert page.locator("#ai-api-key-input").is_visible()
+        assert page.locator("#ai-finnhub-key-input").is_visible()
         assert "aistudio.google.com/apikey" in page.locator("#ai-settings-drawer").inner_text()
         page.locator("#ai-settings-toggle").click()
         assert page.locator("#ai-settings-drawer").is_hidden()

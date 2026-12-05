@@ -56,25 +56,48 @@ summaries or export the full FIFO and dividend breakdown to CSV.
 Report metadata, data-source notes and the non-advice disclaimer live in the
 header **About** popover.
 
-## AI Portfolio Insights (optional, Bring Your Own Key)
+## AI Portfolio Insights, Earnings Radar & What-If Stress Test (optional BYOK)
 
-The **AI Insights** tab generates a structured review of your portfolio's
-composition, strengths, weaknesses, and allocation relative to Poland's broad
-**WIG** index, plus an interactive Q&A box (English or Polish).
+The **AI Insights** tab combines four tools in one clean single-column workspace:
 
-- **No shared API key is shipped** in the repository or packaged desktop builds.
+1. **Create your portfolio summary** — One-click single-column editorial brief
+   covering executive summary, portfolio structure, strengths, weaknesses,
+   earnings/analyst signals, and monitoring checkpoints in **English** or pure
+   **Polski** (including localized headings). Runs strictly on your chosen model
+   (default: **Gemini 4 Hydrogen**) with automatic retries on temporary overload
+   and zero silent model downgrades.
+2. **Earnings & Revisions Radar** — Fetches per-holding analyst price targets
+   (with a visual range bar and upside/downside %), analyst consensus, 30-day
+   EPS revisions (`+up / −down`), 90-day EPS trend, upcoming earnings dates,
+   recent analyst upgrades/downgrades, and recent company news headlines (cached
+   locally for 12 hours and fed straight into AI prompts). **Yahoo Finance**
+   works free with no key; adding an optional free **Finnhub** API key enhances
+   US earnings surprises, consensus, and news.
+3. **What-If Stress Test** — Interactive simulator with 5 one-click shock
+   presets and 5 sliders (global equities, tech/growth extra shock, top holding
+   extra shock, USD/PLN %, EUR/PLN %) showing live Projected NAV, P&L impact,
+   per-position breakdown, and a one-click **Ask AI to evaluate scenario**
+   button.
+4. **Detailed Q&A** — Ask specific portfolio or radar questions in English or
+   Polish. Answers render cleanly in formatted Markdown and follow a strict
+   honesty rule: if requested data is not available in your portfolio or radar
+   snapshot, AI states that openly instead of guessing.
+
+- **No shared API keys are shipped** in the repository or packaged desktop builds.
 - To enable live AI analysis for free, create a Google AI Studio key at
-  `aistudio.google.com/apikey` (free tier supports **Gemini 4 Hydrogen**).
-- Configure your key in either of two private ways:
-  1. **Desktop UI:** open **AI Insights → API Key Settings**, paste your key,
-     and click **Save Key** (stored locally in your user app-data directory,
-     never written into HTML reports).
+  `aistudio.google.com/apikey` (free tier supports **Gemini 4 Hydrogen**) and
+  optionally a free Finnhub key at `finnhub.io`.
+- Configure your keys in either of two private ways:
+  1. **Desktop UI:** open **AI Insights → API Keys**, paste your Google AI Studio
+     key (and optional Finnhub key), and click **Save Keys** (stored locally in
+     your user app-data directory, never written into HTML reports).
   2. **Environment / `.env`:** copy `.env.example` to `.env` (gitignored) and
-     set `GOOGLE_API_KEY=...`.
+     set `GOOGLE_API_KEY=...` and optional `FINNHUB_API_KEY=...` (or
+     `api_key_finnhub=...`).
 - For CLI reports, pass `--ai` (`uv run xtb-analyzer --data-dir data --ai`) to
-  embed the generated review text into `output/report.html` (your API key is
-  never written to the file). In `--demo` mode, an offline structural preview is
-  rendered with zero network calls.
+  embed the generated summary text into `output/report.html` (your API keys are
+  never written to the file). In `--demo` mode, offline deterministic preview
+  and synthetic radar data render with zero network calls.
 
 ## Share a Windows desktop build
 

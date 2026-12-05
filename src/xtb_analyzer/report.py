@@ -27,6 +27,7 @@ from xtb_analyzer.ai_advisor import (
     ai_config_status,
     build_demo_ai_preview,
     build_portfolio_ai_context,
+    build_stress_test_data,
     generate_portfolio_ai_analysis,
 )
 from xtb_analyzer.attribution import FxAttribution, compute_fx_attribution
@@ -54,6 +55,7 @@ from xtb_analyzer.charts import (
     prepare_return_comparison_data,
 )
 from xtb_analyzer.definitions import METRIC_DEFINITIONS, definitions_json_map
+from xtb_analyzer.enrichment import build_demo_radar, fetch_earnings_revisions_radar
 from xtb_analyzer.flows import (
     analyze_conversion_losses,
     attach_deposits_to_nav,
@@ -103,6 +105,7 @@ class ReportData:
     custom_benchmarks: dict[str, dict[str, object]] = field(default_factory=dict)
     is_demo: bool = False
     ai_analysis: dict[str, object] | None = None
+    radar: dict[str, object] | None = None
 
 
 def build_custom_benchmark_payload(
@@ -185,6 +188,7 @@ def collect_report_data(
     refresh_latest: bool = True,
     on_progress: Callable[[float, str], None] | None = None,
     market_data: MarketData | None = None,
+    fetch_radar: bool = True,
 ) -> ReportData:
     currency = currency.lower()
 
@@ -303,6 +307,21 @@ def collect_report_data(
     trade_stats = compute_trade_stats(pit38)
 
     custom_benchmarks: dict[str, dict[str, object]] = {}
+    is_demo = market_data.synthetic if market_data is not None else False
+    radar: dict[str, object] | None = None
+    if market_data is not None:
+        radar = build_demo_radar(positions, currency=currency)
+    elif fetch_radar and not positions.empty:
+        progress(0.82, "Loading Earnings & Revisions Radar...")
+        try:
+            radar = fetch_earnings_revisions_radar(
+                positions,
+                currency=currency,
+                use_cache=use_cache,
+                force_refresh=False,
+            )
+        except Exception:
+            radar = None
 
     progress(0.88, "Building the report...")
 
@@ -325,7 +344,8 @@ def collect_report_data(
         pit38=pit38,
         trade_stats=trade_stats,
         custom_benchmarks=custom_benchmarks,
-        is_demo=market_data.synthetic if market_data is not None else False,
+        is_demo=is_demo,
+        radar=radar,
     )
 
 
@@ -1155,39 +1175,49 @@ def _pit38_section_html(data: ReportData) -> str:
 
 def _ai_section_html(
     data: ReportData,
-    ai_context: dict[str, object],
     ai_status: dict[str, object],
+    stress_data: dict[str, object],
 ) -> str:
-    st = ai_context.get("structure", {})
-    wig = ai_context.get("wig_comparison", {})
-    open_cnt = int(st.get("open_positions_count", 0))
-    closed_cnt = int(st.get("closed_positions_count", 0))
-    top3 = float(st.get("top3_weight_pct", 0.0))
-    hhi = float(st.get("hhi", 0.0))
-    conc_label = str(st.get("concentration_label", "Portfolio"))
-    gpw_pct = float(wig.get("portfolio_gpw_equity_weight_pct", 0.0))
-    pln_pct = float(wig.get("portfolio_pln_asset_weight_pct", 0.0))
-    fx_pct = float(wig.get("portfolio_foreign_asset_weight_pct", 0.0))
-
     configured = bool(ai_status.get("configured"))
     source = str(ai_status.get("source", "none"))
+    fh_configured = bool(ai_status.get("finnhub_configured"))
+    fh_source = str(ai_status.get("finnhub_source", "none"))
     current_model = str(ai_status.get("model", DEFAULT_GEMINI_MODEL))
     models = list(ai_status.get("models") or AVAILABLE_GEMINI_MODELS)
+    top_symbol = str(stress_data.get("top_symbol") or "Top holding")
+
+    def _source_nice(src: str) -> str:
+        if src == ".env":
+            return ".env"
+        if src == "local_config":
+            return "local config"
+        if src == "demo":
+            return "demo"
+        return src or "environment"
 
     if data.is_demo:
         status_cls = "is-demo"
         status_label = "Offline Demo Preview · BYOK ready"
-    elif configured:
-        source_nice = (
-            ".env"
-            if source == ".env"
-            else ("local config" if source == "local_config" else "environment")
-        )
+    elif configured and fh_configured:
         status_cls = "is-ready"
-        status_label = f"API Key Connected ({source_nice})"
+        status_label = f"Gemini ({_source_nice(source)}) + Finnhub Connected"
+    elif configured:
+        status_cls = "is-ready"
+        status_label = f"Gemini Connected ({_source_nice(source)}) · Yahoo Radar"
     else:
         status_cls = "is-setup"
         status_label = "API Key Needed (Bring Your Own Free Key)"
+
+    google_chip = (
+        f"<span class='ai-key-state is-on' id='ai-google-status'>Connected ({html_lib.escape(_source_nice(source))})</span>"
+        if configured
+        else "<span class='ai-key-state is-off' id='ai-google-status'>Not configured</span>"
+    )
+    finnhub_chip = (
+        f"<span class='ai-key-state is-on' id='ai-finnhub-status'>Connected ({html_lib.escape(_source_nice(fh_source))})</span>"
+        if fh_configured
+        else "<span class='ai-key-state is-opt' id='ai-finnhub-status'>Optional · Yahoo works free</span>"
+    )
 
     model_options = "".join(
         f"<option value='{html_lib.escape(m['id'])}' {'selected' if m['id'] == current_model else ''}>"
@@ -1195,51 +1225,20 @@ def _ai_section_html(
         for m in models
     )
 
-    snapshot_cards = (
-        "<div class='stat-grid ai-snapshot-grid'>"
-        + _stat_card(
-            "Active holdings",
-            f"{open_cnt} open",
-            f"{closed_cnt} closed · {conc_label}",
-            "neutral",
-            extra_cls="ai-snap-card ai-snap-indigo",
-        )
-        + _stat_card(
-            "Top-3 concentration",
-            f"{top3:.1f}%",
-            f"HHI {hhi:.0f} · effective positions {float(st.get('effective_positions', 0.0)):.1f}",
-            "neutral",
-            extra_cls="ai-snap-card ai-snap-amber",
-        )
-        + _stat_card(
-            "GPW / WIG overlap",
-            f"{gpw_pct:.1f}%",
-            f"{pln_pct:.1f}% total PLN assets vs 100% in WIG",
-            "neutral",
-            extra_cls="ai-snap-card ai-snap-rose",
-        )
-        + _stat_card(
-            "Foreign currency share",
-            f"{fx_pct:.1f}%",
-            "non-PLN exposure sensitive to FX swings",
-            "neutral",
-            extra_cls="ai-snap-card ai-snap-teal",
-        )
-        + "</div>"
-    )
-
     return (
         "<section id='ai' class='tab-panel' role='tabpanel'>"
+        # 1. Top Panel: Create Portfolio Summary + Single-Column Editorial Brief
         "<div class='panel-block ai-hero-panel' id='ai-advisor-panel'>"
         "<div class='ai-top-bar'>"
         "<div class='ai-title-stack'>"
         "<div class='ai-eyebrow-row'>"
-        "<span class='ai-badge-spark'>AI Portfolio Analyst</span>"
+        "<span class='ai-badge-spark'>AI Portfolio Summary</span>"
         f"<span class='ai-status-pill {status_cls}' id='ai-key-status-pill'>{html_lib.escape(status_label)}</span>"
         "</div>"
-        "<h2>Portfolio structure, strengths, weaknesses &amp; WIG comparison</h2>"
-        "<p class='ai-subtitle'>Powered by Google Gemini (default: <b>Gemini 4 Hydrogen</b> free tier) "
-        "using your anonymized portfolio metrics — no account numbers or API keys are ever shared or committed.</p>"
+        "<h2>Create your portfolio summary</h2>"
+        "<p class='ai-subtitle'>One-click single-column brief grounded in your portfolio metrics plus "
+        "Yahoo Finance &amp; Finnhub analyst targets, EPS revisions, earnings, and company news — "
+        "runs on your exact selected model with zero keys ever stored in reports or GitHub.</p>"
         "</div>"
         "<div class='ai-controls-bar'>"
         "<label class='ai-select-wrap'>"
@@ -1254,48 +1253,147 @@ def _ai_section_html(
         "</select>"
         "</label>"
         "<div class='ai-btn-group'>"
-        "<button type='button' id='ai-generate-btn' class='ai-primary-btn'>Generate AI Analysis</button>"
-        "<button type='button' id='ai-settings-toggle' class='filter-btn ai-settings-btn' aria-expanded='false'>API Key Settings</button>"
+        "<button type='button' id='ai-generate-btn' class='ai-primary-btn'>Create Portfolio Summary</button>"
+        "<button type='button' id='ai-settings-toggle' class='filter-btn ai-settings-btn' aria-expanded='false'>API Keys</button>"
         "</div>"
         "</div>"
         "</div>"
         "<div id='ai-settings-drawer' class='ai-settings-drawer' hidden>"
         "<div class='ai-settings-head'>"
-        "<strong>Bring Your Own Key (BYOK) — Private &amp; GitHub-Safe</strong>"
-        "<p>No shared key is shipped with this app. Create a free API key at "
-        "<b>aistudio.google.com/apikey</b>, then either paste it below (saved locally on your computer only) "
-        "or place <code>GOOGLE_API_KEY=...</code> in a gitignored <code>.env</code> file.</p>"
+        "<strong>Bring Your Own Keys (BYOK) — Private &amp; GitHub-Safe</strong>"
+        "<p>No shared keys are bundled with this app. Keys are stored strictly on your computer "
+        "(or loaded from a gitignored <code>.env</code> file using <code>GOOGLE_API_KEY</code> and optional "
+        "<code>FINNHUB_API_KEY</code> / <code>api_key_finnhub</code>). Get free keys at "
+        "<b>aistudio.google.com/apikey</b> and <b>finnhub.io</b>.</p>"
         "</div>"
-        "<div class='ai-settings-row'>"
+        "<div class='ai-keys-grid'>"
+        "<div class='ai-key-field'>"
+        f"<div class='ai-key-label-row'><label for='ai-api-key-input'>Google AI Studio key (required for AI)</label>{google_chip}</div>"
         "<input type='password' id='ai-api-key-input' class='search-input ai-key-input' "
-        "autocomplete='off' spellcheck='false' placeholder='Paste your Google AI Studio key (AQ.... or AIza...)'>"
-        "<button type='button' id='ai-save-key-btn' class='bench-add-btn'>Save Key</button>"
-        "<button type='button' id='ai-clear-key-btn' class='filter-btn'>Clear Saved Key</button>"
+        "autocomplete='off' spellcheck='false' placeholder='Paste Google AI Studio key (AQ... or AIza...) — leave blank to keep current'>"
+        "</div>"
+        "<div class='ai-key-field'>"
+        f"<div class='ai-key-label-row'><label for='ai-finnhub-key-input'>Finnhub key (optional — news &amp; US earnings surprises)</label>{finnhub_chip}</div>"
+        "<input type='password' id='ai-finnhub-key-input' class='search-input ai-key-input' "
+        "autocomplete='off' spellcheck='false' placeholder='Paste Finnhub API key (optional) — Yahoo Finance targets &amp; EPS work free'>"
+        "</div>"
+        "</div>"
+        "<div class='ai-settings-actions'>"
+        "<button type='button' id='ai-save-key-btn' class='bench-add-btn'>Save Keys</button>"
+        "<button type='button' id='ai-clear-key-btn' class='filter-btn'>Clear Saved Keys</button>"
         "</div>"
         "<div id='ai-settings-feedback' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
         "</div>"
-        f"{snapshot_cards}"
         "<div id='ai-error-banner' class='ai-error-banner' role='alert' hidden></div>"
         "<div id='ai-analysis-output' class='ai-analysis-output'></div>"
         "</div>"
+        # 2. Earnings & Revisions Radar Panel
+        "<div class='panel-block ai-radar-panel' id='ai-radar-panel'>"
+        "<div class='radar-header'>"
+        "<div>"
+        "<div class='ai-eyebrow-row'>"
+        "<span class='radar-badge'>Market Enrichment</span>"
+        "<div id='radar-source-pills' class='radar-source-pills'></div>"
+        "</div>"
+        "<h2>Earnings &amp; Revisions Radar</h2>"
+        "<p class='ai-subtitle'>Analyst price targets, 30-day EPS forecast revisions, 90-day EPS trend, "
+        "upcoming earnings dates, recent surprises, analyst actions, and latest headlines — fed directly into AI insights.</p>"
+        "</div>"
+        "<div class='radar-actions'>"
+        "<button type='button' id='radar-refresh-btn' class='filter-btn radar-refresh-btn'>Refresh live radar</button>"
+        "</div>"
+        "</div>"
+        "<div id='radar-status-note' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
+        "<div id='radar-kpi-row' class='radar-kpi-grid'></div>"
+        "<div id='radar-table-wrap' class='table-wrap' data-no-collapse='1'></div>"
+        "<div id='radar-news-wrap' class='radar-news-wrap'></div>"
+        "</div>"
+        # 3. Interactive What-If Stress Test Panel
+        "<div class='panel-block ai-stress-panel' id='ai-stress-panel'>"
+        "<div class='stress-header'>"
+        "<div>"
+        "<div class='ai-eyebrow-row'>"
+        "<span class='stress-badge'>Interactive Simulator</span>"
+        "</div>"
+        "<h2>What-If Stress Test</h2>"
+        "<p class='ai-subtitle'>Simulate equity sell-offs, sector drawdowns, single-stock shocks, and FX moves "
+        "instantly on your live holdings and cash balances.</p>"
+        "</div>"
+        "<div class='stress-header-actions'>"
+        "<button type='button' id='stress-reset-btn' class='filter-btn'>Reset</button>"
+        "<button type='button' id='stress-ask-ai-btn' class='ai-primary-btn'>Ask AI to evaluate scenario</button>"
+        "</div>"
+        "</div>"
+        "<div class='stress-presets' role='group' aria-label='Stress test presets'>"
+        "<button type='button' class='stress-preset-btn' data-stress-preset='correction'>Market Correction (−15%)</button>"
+        "<button type='button' class='stress-preset-btn' data-stress-preset='tech_selloff'>Tech / AI Sell-off (−30%)</button>"
+        "<button type='button' class='stress-preset-btn' data-stress-preset='bear_market'>Severe Bear Market (−35%)</button>"
+        "<button type='button' class='stress-preset-btn' data-stress-preset='strong_pln'>Strong PLN (FX −10%)</button>"
+        f"<button type='button' class='stress-preset-btn' data-stress-preset='top_crash'>{html_lib.escape(top_symbol)} Crash (−40%)</button>"
+        "</div>"
+        "<div class='stress-sliders-grid'>"
+        "<label class='stress-slider-card'>"
+        "<div class='stress-slider-top'><span>Global equities shock</span><strong id='stress-eq-val' class='stress-val'>0%</strong></div>"
+        "<input type='range' id='stress-eq' class='stress-range' min='-50' max='30' step='1' value='0'>"
+        "</label>"
+        "<label class='stress-slider-card'>"
+        "<div class='stress-slider-top'><span>Tech &amp; growth extra shock</span><strong id='stress-tech-val' class='stress-val'>0%</strong></div>"
+        "<input type='range' id='stress-tech' class='stress-range' min='-40' max='20' step='1' value='0'>"
+        "</label>"
+        "<label class='stress-slider-card'>"
+        f"<div class='stress-slider-top'><span>Top holding ({html_lib.escape(top_symbol)}) extra</span><strong id='stress-top-val' class='stress-val'>0%</strong></div>"
+        "<input type='range' id='stress-top' class='stress-range' min='-60' max='30' step='1' value='0'>"
+        "</label>"
+        "<label class='stress-slider-card'>"
+        "<div class='stress-slider-top'><span>USD/PLN FX change</span><strong id='stress-usd-val' class='stress-val'>0%</strong></div>"
+        "<input type='range' id='stress-usd' class='stress-range' min='-25' max='25' step='1' value='0'>"
+        "</label>"
+        "<label class='stress-slider-card'>"
+        "<div class='stress-slider-top'><span>EUR/PLN FX change</span><strong id='stress-eur-val' class='stress-val'>0%</strong></div>"
+        "<input type='range' id='stress-eur' class='stress-range' min='-25' max='25' step='1' value='0'>"
+        "</label>"
+        "</div>"
+        "<div class='stress-kpi-grid'>"
+        "<div class='stat stress-kpi stress-kpi-nav'>"
+        "<div class='stat-label'>Projected NAV</div>"
+        "<div class='stat-value' id='stress-projected-nav'>—</div>"
+        "<div class='stat-sub' id='stress-baseline-sub'>Baseline NAV</div>"
+        "</div>"
+        "<div class='stat stress-kpi' id='stress-impact-card'>"
+        "<div class='stat-label'>Estimated P&amp;L impact</div>"
+        "<div class='stat-value' id='stress-impact-val'>0.00</div>"
+        "<div class='stat-sub' id='stress-impact-sub'>0.00% vs current NAV</div>"
+        "</div>"
+        "<div class='stat stress-kpi stress-kpi-worst'>"
+        "<div class='stat-label'>Most affected holding</div>"
+        "<div class='stat-value' id='stress-worst-holding'>—</div>"
+        "<div class='stat-sub' id='stress-worst-sub'>Adjust sliders or pick a preset</div>"
+        "</div>"
+        "</div>"
+        "<div id='stress-breakdown-wrap' class='table-wrap' data-no-collapse='1'></div>"
+        "</div>"
+        # 4. Bottom Panel: Detailed Q&A Chat with Strict Honesty Rule
         "<div class='panel-block ai-chat-panel' id='ai-chat-panel'>"
         "<div class='ai-chat-header'>"
-        "<h2>Ask AI about your portfolio</h2>"
-        "<span class='muted'>Ask in English or Polish — answers stay grounded in your portfolio metrics.</span>"
+        "<div>"
+        "<h2>Ask detailed questions about your portfolio</h2>"
+        "<p class='ai-subtitle'>Ask very specific questions in Polish or English. Answers stay grounded in "
+        "your portfolio metrics and live market radar — if data is unavailable, AI will say so openly instead of guessing.</p>"
+        "</div>"
         "</div>"
         "<div class='ai-prompt-chips'>"
-        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Summarize my biggest portfolio risks and concentration exposure.'>Biggest risks &amp; concentration</button>"
-        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Compare my sector and currency allocation against Poland WIG index in detail.'>Compare allocation vs WIG</button>"
-        "<button type='button' class='ai-prompt-chip' data-ai-prompt='How strongly do USD/PLN and EUR/PLN moves impact my portfolio returns?'>FX impact on returns</button>"
-        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Which holdings contribute most to my return vs drawdown risk?'>Top winners vs risk drivers</button>"
+        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Which holdings have the strongest or weakest 30-day EPS revisions and analyst price target upside?'>EPS revisions &amp; price targets</button>"
+        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Summarize the latest company news and analyst upgrades or downgrades for my open holdings.'>Latest news &amp; analyst actions</button>"
+        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Analyze my biggest concentration and drawdown risks across individual holdings and sectors.'>Concentration &amp; downside risk</button>"
+        "<button type='button' class='ai-prompt-chip' data-ai-prompt='Which holdings report earnings next and how did they perform on recent earnings surprises?'>Upcoming earnings &amp; surprises</button>"
         "</div>"
         "<div id='ai-chat-thread' class='ai-chat-thread'></div>"
         "<form id='ai-chat-form' class='ai-chat-form'>"
         "<input type='text' id='ai-chat-input' class='search-input ai-chat-input' "
-        "placeholder='Ask a question about your holdings, risk, FX, or WIG allocation...'>"
-        "<button type='submit' id='ai-chat-send-btn' class='ai-primary-btn ai-send-btn'>Ask Gemini</button>"
+        "placeholder='Ask a specific question in Polish or English (holdings, EPS revisions, news, risk, stress scenarios)...'>"
+        "<button type='submit' id='ai-chat-send-btn' class='ai-primary-btn ai-send-btn'>Ask AI</button>"
         "</form>"
-        "<p class='pit38-disclaimer'>AI outputs are automated informational commentary based on your exported numbers — not licensed investment or tax advice.</p>"
+        "<p class='pit38-disclaimer'>AI commentary is informational analysis based strictly on your exported portfolio and market radar — not licensed investment or tax advice.</p>"
         "</div>"
         "</section>"
     )
@@ -1764,7 +1862,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   border: 1px solid #cbd5e1;
 }
 
-/* AI Insights Studio */
+/* AI Insights Studio (Single-Column Editorial + Radar + What-If Stress Test) */
 .ai-hero-panel {
   background:
     radial-gradient(ellipse 65% 55% at 0% 0%, rgba(124, 58, 237, 0.08) 0%, transparent 55%),
@@ -1778,9 +1876,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px 20px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
-.ai-title-stack { max-width: 680px; }
+.ai-title-stack { max-width: 720px; }
 .ai-eyebrow-row {
   display: flex;
   flex-wrap: wrap;
@@ -1788,7 +1886,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   gap: 8px;
   margin-bottom: 8px;
 }
-.ai-badge-spark {
+.ai-badge-spark,
+.radar-badge,
+.stress-badge {
   display: inline-flex;
   align-items: center;
   padding: 3px 10px;
@@ -1798,8 +1898,10 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #ffffff;
-  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
 }
+.ai-badge-spark { background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%); }
+.radar-badge { background: linear-gradient(135deg, #0284c7 0%, #0d9488 100%); }
+.stress-badge { background: linear-gradient(135deg, #d97706 0%, #e11d48 100%); }
 .ai-status-pill {
   display: inline-flex;
   align-items: center;
@@ -1815,7 +1917,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   margin: 4px 0 0;
   font-size: 13.5px;
   color: #475569;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .ai-controls-bar {
   display: flex;
@@ -1845,7 +1947,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   appearance: none;
   border: none;
   border-radius: 10px;
-  padding: 9px 17px;
+  padding: 10px 18px;
   font-size: 13px;
   font-weight: 700;
   font-family: inherit;
@@ -1875,20 +1977,36 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
-.ai-settings-row {
+.ai-keys-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.ai-key-field { display: flex; flex-direction: column; gap: 6px; }
+.ai-key-label-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #1e293b;
 }
-.ai-key-input { flex: 1 1 320px; min-width: 240px; }
+.ai-key-state {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.ai-key-state.is-on { background: #d1fae5; color: #047857; }
+.ai-key-state.is-off { background: #fef3c7; color: #b45309; }
+.ai-key-state.is-opt { background: #e0f2fe; color: #0369a1; }
+.ai-key-input { width: 100%; min-width: 0; }
+.ai-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ai-inline-feedback { margin-top: 8px; font-size: 12.5px; font-weight: 600; color: #047857; min-height: 18px; }
 .ai-inline-feedback.is-error { color: #be123c; }
-.ai-snap-card { background: #ffffff; }
-.ai-snap-indigo { border-top: 3px solid #4f46e5; }
-.ai-snap-amber { border-top: 3px solid #f59e0b; }
-.ai-snap-rose { border-top: 3px solid #db2777; }
-.ai-snap-teal { border-top: 3px solid #0d9488; }
 .ai-error-banner {
   margin: 14px 0 0;
   padding: 11px 15px;
@@ -1899,7 +2017,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   font-size: 13px;
   font-weight: 600;
 }
-.ai-analysis-output { margin-top: 16px; }
+.ai-analysis-output {
+  margin-top: 16px;
+}
 .ai-demo-notice {
   display: flex;
   flex-wrap: wrap;
@@ -1907,7 +2027,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   justify-content: space-between;
   gap: 8px;
   padding: 10px 14px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   border-radius: 12px;
   background: linear-gradient(90deg, #ede9fe 0%, #e0f2fe 100%);
   border: 1px solid rgba(124, 58, 237, 0.22);
@@ -1916,20 +2036,25 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   font-weight: 600;
 }
 .ai-empty-state {
-  padding: 28px 22px;
+  padding: 32px 24px;
   text-align: center;
   border-radius: 16px;
   border: 1.5px dashed rgba(124, 58, 237, 0.28);
   background: linear-gradient(180deg, #faf8ff 0%, #f8fafc 100%);
 }
-.ai-empty-state h3 { margin: 0 0 6px; color: #0f172a; font-size: 16px; }
-.ai-empty-state p { margin: 0 auto; max-width: 560px; color: #475569; font-size: 13.5px; line-height: 1.55; }
+.ai-empty-state h3 { margin: 0 0 8px; color: #0f172a; font-size: 16.5px; }
+.ai-empty-state p { margin: 0 auto; max-width: 580px; color: #475569; font-size: 14px; line-height: 1.6; }
+.ai-editorial-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .ai-summary-card {
-  padding: 20px 22px;
+  padding: 22px 24px;
   border-radius: 16px;
-  background: linear-gradient(135deg, #eef2ff 0%, #ffffff 48%, #fdf2f8 100%);
+  background: linear-gradient(135deg, #eef2ff 0%, #ffffff 50%, #fdf2f8 100%);
   border: 1px solid rgba(99, 102, 241, 0.24);
-  margin-bottom: 14px;
+  border-left: 4px solid #4f46e5;
 }
 .ai-summary-meta {
   display: flex;
@@ -1941,7 +2066,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .ai-chip {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 3px 11px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 700;
@@ -1949,15 +2074,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .ai-chip-archetype { background: #e0e7ff; color: #3730a3; }
 .ai-chip-risk { background: #fce7f3; color: #9d174d; }
 .ai-chip-model { background: #f1f5f9; color: #475569; }
-.ai-summary-text { margin: 0; font-size: 14.5px; line-height: 1.65; color: #1e293b; }
-.ai-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 14px;
+.ai-summary-heading {
+  margin: 0 0 8px;
+  font-size: 15.5px;
+  font-weight: 750;
+  color: #0f172a;
+}
+.ai-summary-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.72;
+  color: #1e293b;
 }
 .ai-card {
-  padding: 18px 20px;
+  padding: 20px 24px;
   border-radius: 16px;
   background: #ffffff;
   border: 1px solid var(--border);
@@ -1965,47 +2095,312 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 }
 .ai-card h3 {
   margin: 0 0 8px;
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 15.5px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
   color: #0f172a;
 }
 .ai-card-headline {
-  margin: 0 0 8px;
+  display: inline-block;
+  margin: 0 0 10px;
+  padding: 4px 11px;
+  border-radius: 8px;
   font-size: 12.5px;
   font-weight: 700;
-  color: #4f46e5;
+  background: #f1f5f9;
+  color: #334155;
 }
-.ai-card p { margin: 0 0 10px; font-size: 13.5px; line-height: 1.58; color: #334155; }
-.ai-card ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 7px; }
+.ai-card p {
+  margin: 0 0 12px;
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: #334155;
+}
+.ai-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
 .ai-card li {
   position: relative;
-  padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #334155;
+  padding-left: 20px;
+  font-size: 14.2px;
+  line-height: 1.65;
+  color: #1e293b;
 }
 .ai-card li::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 7px;
+  top: 9px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #6366f1;
 }
-.ai-card-structure { border-top: 3px solid #0284c7; background: linear-gradient(180deg, #f0f9ff 0%, #ffffff 34%); }
-.ai-card-structure .ai-card-headline { color: #0369a1; }
+.ai-card-structure { border-left: 4px solid #0284c7; background: linear-gradient(90deg, #f0f9ff 0%, #ffffff 18%); }
+.ai-card-structure .ai-card-headline { background: #e0f2fe; color: #0369a1; }
 .ai-card-structure li::before { background: #0284c7; }
-.ai-card-wig { border-top: 3px solid #7c3aed; background: linear-gradient(180deg, #f5f3ff 0%, #ffffff 34%); }
-.ai-card-wig .ai-card-headline { color: #6d28d9; }
-.ai-card-wig li::before { background: #7c3aed; }
-.ai-card-strengths { border-top: 3px solid #059669; background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 34%); }
+.ai-card-strengths { border-left: 4px solid #059669; background: linear-gradient(90deg, #ecfdf5 0%, #ffffff 18%); }
 .ai-card-strengths li::before { background: #059669; }
-.ai-card-weaknesses { border-top: 3px solid #e11d48; background: linear-gradient(180deg, #fff1f2 0%, #ffffff 34%); }
+.ai-card-weaknesses { border-left: 4px solid #e11d48; background: linear-gradient(90deg, #fff1f2 0%, #ffffff 18%); }
 .ai-card-weaknesses li::before { background: #e11d48; }
-.ai-card-actions { border-top: 3px solid #d97706; background: linear-gradient(180deg, #fffbeb 0%, #ffffff 34%); }
+.ai-card-signals { border-left: 4px solid #7c3aed; background: linear-gradient(90deg, #f5f3ff 0%, #ffffff 18%); }
+.ai-card-signals .ai-card-headline { background: #ede9fe; color: #6d28d9; }
+.ai-card-signals li::before { background: #7c3aed; }
+.ai-card-actions { border-left: 4px solid #d97706; background: linear-gradient(90deg, #fffbeb 0%, #ffffff 18%); }
 .ai-card-actions li::before { background: #d97706; }
+
+/* Earnings & Revisions Radar */
+.ai-radar-panel {
+  border-color: rgba(2, 132, 199, 0.18);
+  background:
+    radial-gradient(ellipse 55% 45% at 100% 0%, rgba(14, 165, 233, 0.08) 0%, transparent 55%),
+    #ffffff;
+}
+.radar-header,
+.stress-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 20px;
+  margin-bottom: 14px;
+}
+.radar-source-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.radar-src-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+.radar-src-pill.is-fh { background: #d1fae5; color: #047857; border-color: #a7f3d0; }
+.radar-src-pill.is-demo { background: #ede9fe; color: #6d28d9; border-color: #c4b5fd; }
+.radar-kpi-grid,
+.stress-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.radar-kpi-grid .stat,
+.stress-kpi-grid .stat {
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+  padding: 15px 18px;
+}
+.radar-kpi-grid .stat:nth-child(1) { border-top: 3px solid #0284c7; }
+.radar-kpi-grid .stat:nth-child(2) { border-top: 3px solid #059669; }
+.radar-kpi-grid .stat:nth-child(3) { border-top: 3px solid #7c3aed; }
+.radar-sym-cell { display: flex; flex-direction: column; gap: 3px; }
+.radar-sym-main { font-weight: 750; color: #0f172a; font-size: 13.5px; }
+.radar-sym-sub { font-size: 11.5px; color: #64748b; }
+.radar-target-wrap { display: flex; flex-direction: column; gap: 5px; min-width: 175px; }
+.radar-target-nums { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; font-size: 13px; }
+.radar-upside-pill {
+  font-size: 11.5px;
+  font-weight: 750;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.radar-upside-pill.is-pos { background: #d1fae5; color: #047857; }
+.radar-upside-pill.is-neg { background: #ffe4e6; color: #be123c; }
+.radar-upside-pill.is-flat { background: #f1f5f9; color: #475569; }
+.radar-range-bar {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: visible;
+}
+.radar-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #0ea5e9);
+  opacity: 0.35;
+}
+.radar-range-cur {
+  position: absolute;
+  top: -3px;
+  width: 13px;
+  height: 13px;
+  margin-left: -6.5px;
+  border-radius: 50%;
+  background: #0f172a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+}
+.radar-range-mean {
+  position: absolute;
+  top: -2px;
+  width: 3px;
+  height: 11px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: #059669;
+}
+.radar-range-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #64748b;
+}
+.radar-cons-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.radar-cons-buy { background: #d1fae5; color: #047857; }
+.radar-cons-hold { background: #fef3c7; color: #b45309; }
+.radar-cons-sell { background: #ffe4e6; color: #be123c; }
+.radar-cons-neutral { background: #f1f5f9; color: #475569; }
+.radar-rev-pair { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.radar-rev-up { font-weight: 750; color: #047857; background: #ecfdf5; padding: 1px 7px; border-radius: 6px; font-size: 12px; }
+.radar-rev-dn { font-weight: 750; color: #be123c; background: #fff1f2; padding: 1px 7px; border-radius: 6px; font-size: 12px; }
+.radar-rev-trend { font-size: 11.5px; color: #475569; margin-top: 3px; }
+.radar-action-text { font-size: 12.5px; color: #334155; line-height: 1.4; }
+.radar-action-date { font-size: 11px; color: #64748b; }
+.radar-news-wrap { margin-top: 16px; }
+.radar-news-title {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 750;
+  color: #0f172a;
+}
+.radar-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.radar-news-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #f8fafd;
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.radar-news-sym {
+  font-size: 11px;
+  font-weight: 750;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #3730a3;
+  flex-shrink: 0;
+}
+.radar-news-headline {
+  flex: 1 1 320px;
+  color: #0f172a;
+  font-weight: 600;
+  text-decoration: none;
+}
+a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
+.radar-news-meta { font-size: 11.5px; color: #64748b; white-space: nowrap; }
+
+/* Interactive What-If Stress Test */
+.ai-stress-panel {
+  border-color: rgba(217, 119, 6, 0.2);
+  background:
+    radial-gradient(ellipse 55% 45% at 0% 0%, rgba(245, 158, 11, 0.08) 0%, transparent 55%),
+    #ffffff;
+}
+.stress-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.stress-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.stress-preset-btn {
+  appearance: none;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #334155;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+.stress-preset-btn:hover { background: #fffbeb; border-color: #f59e0b; color: #92400e; transform: translateY(-1px); }
+.stress-preset-btn.active {
+  background: linear-gradient(135deg, #d97706, #e11d48);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 6px 14px -6px rgba(225, 29, 72, 0.5);
+}
+.stress-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.stress-slider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: #f8fafd;
+  border: 1px solid var(--border);
+}
+.stress-slider-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #334155;
+}
+.stress-val {
+  font-size: 13px;
+  font-weight: 750;
+  color: #4f46e5;
+  white-space: nowrap;
+}
+.stress-val.is-neg { color: #be123c; }
+.stress-val.is-pos { color: #047857; }
+.stress-range {
+  width: 100%;
+  accent-color: #4f46e5;
+  cursor: pointer;
+}
+.stress-kpi-nav { border-top: 3px solid #4f46e5; }
+.stress-kpi-worst { border-top: 3px solid #d97706; }
+#stress-impact-card { border-top: 3px solid #64748b; }
+#stress-impact-card.stat-pos { border-top-color: #059669; background: linear-gradient(155deg, #ecfdf5 0%, #ffffff 70%); }
+#stress-impact-card.stat-neg { border-top-color: #e11d48; background: linear-gradient(155deg, #fff1f2 0%, #ffffff 70%); }
+
 .ai-loading-box {
   display: flex;
   align-items: center;
@@ -2041,7 +2436,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .ai-prompt-chip {
   appearance: none;
@@ -2060,15 +2455,14 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .ai-chat-thread {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 .ai-chat-msg {
-  padding: 12px 15px;
-  border-radius: 14px;
-  font-size: 13.5px;
-  line-height: 1.58;
-  white-space: pre-wrap;
+  padding: 14px 18px;
+  border-radius: 15px;
+  font-size: 14.2px;
+  line-height: 1.65;
 }
 .ai-chat-msg.is-user {
   align-self: flex-end;
@@ -2076,19 +2470,39 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   background: linear-gradient(135deg, #4f46e5, #6366f1);
   color: #ffffff;
   font-weight: 500;
+  white-space: pre-wrap;
 }
 .ai-chat-msg.is-assistant {
   align-self: flex-start;
-  max-width: 92%;
+  width: 100%;
   background: #f8fafd;
   border: 1px solid rgba(79, 70, 229, 0.16);
+  border-left: 3.5px solid #4f46e5;
   color: #1e293b;
+}
+.ai-chat-msg.is-assistant p { margin: 0 0 8px; }
+.ai-chat-msg.is-assistant p:last-child { margin-bottom: 0; }
+.ai-chat-msg.is-assistant ul { margin: 4px 0 8px; padding-left: 20px; }
+.ai-chat-msg.is-assistant li { margin-bottom: 5px; }
+.ai-chat-msg.is-assistant code {
+  background: #e2e8f0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.ai-chat-model-tag {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #64748b;
 }
 .ai-chat-msg.is-error {
   align-self: flex-start;
   background: #fff1f2;
   border: 1px solid #fda4af;
   color: #be123c;
+  white-space: pre-wrap;
 }
 .ai-chat-form {
   display: flex;
@@ -2096,18 +2510,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   gap: 8px;
   align-items: center;
 }
-.ai-chat-input { flex: 1 1 320px; min-width: 220px; padding: 10px 14px; font-size: 13.5px; }
+.ai-chat-input { flex: 1 1 320px; min-width: 220px; padding: 11px 14px; font-size: 13.8px; }
 
 @media (max-width: 1020px) {
   .stat-grid.kpi-hero-row,
   .stat-grid.kpi-secondary-row,
-  .stat-grid.attribution { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-grid.attribution,
+  .radar-kpi-grid,
+  .stress-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-grid.risk-primary,
   .stat-grid.risk-secondary,
   .stat-grid.deposits-kpis-grid,
-  .stat-grid.pit38-grid,
-  .stat-grid.ai-snapshot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ai-grid-2 { grid-template-columns: 1fr; }
+  .stat-grid.pit38-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ai-keys-grid { grid-template-columns: 1fr; }
+  .stress-sliders-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
   .stat-grid.kpi-hero-row,
@@ -2117,7 +2533,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .stat-grid.deposits-kpis-grid,
   .stat-grid.pit38-grid,
   .stat-grid.attribution,
-  .stat-grid.ai-snapshot-grid { grid-template-columns: 1fr; }
+  .radar-kpi-grid,
+  .stress-kpi-grid,
+  .stress-sliders-grid { grid-template-columns: 1fr; }
   .panel-block { padding: 14px; border-radius: 16px; }
   .container { padding: 0 12px 32px; }
   .chart { padding: 12px 10px 8px; }
@@ -3264,6 +3682,8 @@ _LIVE_SCRIPT = """
   const AI_CONTEXT = __AI_CONTEXT_JSON__;
   const AI_STATUS = __AI_STATUS_JSON__;
   const AI_INITIAL = __AI_INITIAL_JSON__;
+  let AI_RADAR = __AI_RADAR_JSON__;
+  const STRESS_DATA = __STRESS_DATA_JSON__;
   const POLL_INTERVAL_MS = 5000;
   const EXTRA_COLORS = ['#db2777', '#65a30d', '#f97316', '#4f46e5', '#0d9488', '#9333ea', '#0284c7', '#d97706'];
   let extraColorIdx = 0;
@@ -5158,7 +5578,7 @@ _LIVE_SCRIPT = """
       });
     }
 
-    // AI Portfolio Insights (BYOK — Desktop bridge or standalone browser session fetch)
+    // AI Portfolio Studio: Single-Column Summary, Earnings & Revisions Radar, What-If Stress Test & Honest Q&A
     (function initAiAdvisor() {
       const outputEl = document.getElementById('ai-analysis-output');
       const errEl = document.getElementById('ai-error-banner');
@@ -5168,23 +5588,63 @@ _LIVE_SCRIPT = """
       const settingsToggle = document.getElementById('ai-settings-toggle');
       const settingsDrawer = document.getElementById('ai-settings-drawer');
       const keyInput = document.getElementById('ai-api-key-input');
+      const fhKeyInput = document.getElementById('ai-finnhub-key-input');
       const saveKeyBtn = document.getElementById('ai-save-key-btn');
       const clearKeyBtn = document.getElementById('ai-clear-key-btn');
       const settingsFb = document.getElementById('ai-settings-feedback');
       const statusPill = document.getElementById('ai-key-status-pill');
+      const googleStatusEl = document.getElementById('ai-google-status');
+      const finnhubStatusEl = document.getElementById('ai-finnhub-status');
       const chatForm = document.getElementById('ai-chat-form');
       const chatInput = document.getElementById('ai-chat-input');
       const chatSendBtn = document.getElementById('ai-chat-send-btn');
       const chatThread = document.getElementById('ai-chat-thread');
+      const radarRefreshBtn = document.getElementById('radar-refresh-btn');
+      const radarNoteEl = document.getElementById('radar-status-note');
       if (!outputEl) return;
+
+      const AI_LABELS = {
+        en: {
+          executive: 'Executive Summary',
+          structure: 'Portfolio Structure',
+          strengths: 'Key Strengths',
+          weaknesses: 'Weaknesses & Risks',
+          signals: 'Earnings, Analyst Targets & News',
+          takeaways: 'Key Monitoring Checkpoints',
+          modelLabel: 'Model',
+          demoNotice: 'Offline demo preview generated locally from fictional data — connect your own free Google AI Studio key for live Gemini 4 Hydrogen analysis.',
+          noItems: 'No items returned.'
+        },
+        pl: {
+          executive: 'Podsumowanie wykonawcze',
+          structure: 'Struktura portfela',
+          strengths: 'Mocne strony',
+          weaknesses: 'Słabe strony i ryzyka',
+          signals: 'Wyniki, prognozy analityków i newsy',
+          takeaways: 'Na co zwrócić uwagę',
+          modelLabel: 'Model',
+          demoNotice: 'Podgląd demonstracyjny wygenerowany lokalnie na fikcyjnych danych — podłącz własny bezpłatny klucz Google AI Studio, aby uruchomić analizę na żywo modelem Gemini 4 Hydrogen.',
+          noItems: 'Brak pozycji do wyświetlenia.'
+        }
+      };
 
       let aiSessionKey = '';
       let aiConfigured = Boolean(AI_STATUS && AI_STATUS.configured);
+      let fhConfigured = Boolean(AI_STATUS && AI_STATUS.finnhub_configured);
       let aiBusy = false;
+      let latestAnalysis = AI_INITIAL || null;
       const aiChatHistory = [];
 
       function hasDesktopAiBridge() {
         return Boolean(window.pywebview && window.pywebview.api && window.pywebview.api.generate_ai_analysis);
+      }
+
+      function sourceNice(src) {
+        if (src === '.env') return '.env';
+        if (src === 'local_config') return 'local config';
+        if (src === 'browser_session') return 'browser session';
+        if (src === 'demo') return 'demo';
+        return src || 'environment';
       }
 
       function setError(msg) {
@@ -5198,37 +5658,54 @@ _LIVE_SCRIPT = """
         }
       }
 
-      function updateStatusPill(configured, source) {
-        aiConfigured = Boolean(configured);
-        if (!statusPill) return;
-        statusPill.classList.remove('is-ready', 'is-demo', 'is-setup');
-        if (IS_DEMO && !aiSessionKey && !configured) {
-          statusPill.classList.add('is-demo');
-          statusPill.textContent = 'Offline Demo Preview · BYOK ready';
-        } else if (configured || aiSessionKey) {
-          statusPill.classList.add('is-ready');
-          const lbl = aiSessionKey ? 'browser session' : (source === '.env' ? '.env' : (source === 'local_config' ? 'local config' : (source || 'local')));
-          statusPill.textContent = 'API Key Connected (' + lbl + ')';
-        } else {
-          statusPill.classList.add('is-setup');
-          statusPill.textContent = 'API Key Needed (Bring Your Own Free Key)';
+      function updateStatusUI(statusObj) {
+        const st = statusObj || {};
+        aiConfigured = Boolean(st.configured || aiSessionKey);
+        fhConfigured = Boolean(st.finnhub_configured);
+        const gSrc = aiSessionKey ? 'browser_session' : (st.source || 'none');
+        const fSrc = st.finnhub_source || 'none';
+
+        if (statusPill) {
+          statusPill.classList.remove('is-ready', 'is-demo', 'is-setup');
+          if (IS_DEMO && !aiSessionKey && !st.configured) {
+            statusPill.classList.add('is-demo');
+            statusPill.textContent = 'Offline Demo Preview · BYOK ready';
+          } else if (aiConfigured && fhConfigured) {
+            statusPill.classList.add('is-ready');
+            statusPill.textContent = 'Gemini (' + sourceNice(gSrc) + ') + Finnhub Connected';
+          } else if (aiConfigured) {
+            statusPill.classList.add('is-ready');
+            statusPill.textContent = 'Gemini Connected (' + sourceNice(gSrc) + ') · Yahoo Radar';
+          } else {
+            statusPill.classList.add('is-setup');
+            statusPill.textContent = 'API Key Needed (Bring Your Own Free Key)';
+          }
+        }
+        if (googleStatusEl) {
+          googleStatusEl.className = 'ai-key-state ' + (aiConfigured ? 'is-on' : 'is-off');
+          googleStatusEl.textContent = aiConfigured ? ('Connected (' + sourceNice(gSrc) + ')') : 'Not configured';
+        }
+        if (finnhubStatusEl) {
+          finnhubStatusEl.className = 'ai-key-state ' + (fhConfigured ? 'is-on' : 'is-opt');
+          finnhubStatusEl.textContent = fhConfigured ? ('Connected (' + sourceNice(fSrc) + ')') : 'Optional · Yahoo works free';
         }
       }
 
-      function renderBullets(items) {
+      function renderBullets(items, emptyText) {
         const list = Array.isArray(items) ? items.filter(Boolean) : [];
-        if (!list.length) return '<p class="muted">No items returned.</p>';
+        if (!list.length) return '<p class="muted">' + escHtml(emptyText || 'No items returned.') + '</p>';
         return '<ul>' + list.map(function(item) { return '<li>' + escHtml(String(item)) + '</li>'; }).join('') + '</ul>';
       }
 
       function renderAiAnalysis(dataObj) {
+        latestAnalysis = dataObj || null;
         if (!dataObj) {
           const title = (aiConfigured || aiSessionKey)
-            ? 'Ready to analyze your portfolio with ' + escHtml((modelSel && modelSel.value) || 'gemini-4-hydrogen')
-            : 'Connect your free Google AI Studio key to unlock AI Insights';
+            ? 'Ready to create your portfolio summary with ' + escHtml((modelSel && modelSel.value) || 'gemini-4-hydrogen')
+            : 'Connect your free Google AI Studio key to unlock AI Summaries';
           const desc = (aiConfigured || aiSessionKey)
-            ? 'Click "Generate AI Analysis" above to create a structured summary covering portfolio composition, strengths, weaknesses, and allocation versus the Polish WIG index.'
-            : 'For GitHub & privacy safety, no API key is bundled. Open "API Key Settings" above to save your own free Google AI Studio key locally, or set GOOGLE_API_KEY in a local .env file.';
+            ? 'Click "Create Portfolio Summary" above for a clean single-column brief covering portfolio structure, strengths, weaknesses, and live Yahoo Finance + Finnhub analyst signals.'
+            : 'For GitHub & privacy safety, no API keys are bundled. Click "API Keys" above to save your free Google AI Studio key (and optional Finnhub key) locally, or place them in a gitignored .env file.';
           outputEl.innerHTML =
             '<div class="ai-empty-state">' +
             '<h3>' + title + '</h3>' +
@@ -5236,76 +5713,116 @@ _LIVE_SCRIPT = """
             '</div>';
           return;
         }
+        const langKey = (dataObj.language === 'pl') ? 'pl' : 'en';
+        const L = AI_LABELS[langKey];
         const struct = dataObj.portfolio_structure || {};
-        const wig = dataObj.wig_allocation_comparison || {};
+        const sig = dataObj.earnings_and_analyst_signals || {};
+        const takeaways = dataObj.key_takeaways || dataObj.actionable_observations || [];
         const demoNotice = dataObj.mode === 'demo_preview'
-          ? '<div class="ai-demo-notice"><span>Offline demo preview generated locally from fictional demo metrics — connect your own free Google AI Studio key for live Gemini 4 Hydrogen analysis.</span></div>'
+          ? '<div class="ai-demo-notice"><span>' + escHtml(L.demoNotice) + '</span></div>'
           : '';
+
         outputEl.innerHTML =
           demoNotice +
-          '<div class="ai-summary-card">' +
-            '<div class="ai-summary-meta">' +
-              '<span class="ai-chip ai-chip-archetype">' + escHtml(dataObj.portfolio_archetype || 'Portfolio Overview') + '</span>' +
-              '<span class="ai-chip ai-chip-risk">' + escHtml(dataObj.risk_profile || 'Analytical Review') + '</span>' +
-              '<span class="ai-chip ai-chip-model">Model: ' + escHtml(dataObj.model || 'gemini-4-hydrogen') + '</span>' +
+          '<div class="ai-editorial-stack">' +
+            '<div class="ai-summary-card">' +
+              '<div class="ai-summary-meta">' +
+                '<span class="ai-chip ai-chip-archetype">' + escHtml(dataObj.portfolio_archetype || L.executive) + '</span>' +
+                '<span class="ai-chip ai-chip-risk">' + escHtml(dataObj.risk_profile || '') + '</span>' +
+                '<span class="ai-chip ai-chip-model">' + escHtml(L.modelLabel) + ': ' + escHtml(dataObj.model || 'gemini-4-hydrogen') + '</span>' +
+              '</div>' +
+              '<h3 class="ai-summary-heading">' + escHtml(L.executive) + '</h3>' +
+              '<p class="ai-summary-text">' + escHtml(dataObj.executive_summary || '') + '</p>' +
             '</div>' +
-            '<p class="ai-summary-text">' + escHtml(dataObj.executive_summary || '') + '</p>' +
-          '</div>' +
-          '<div class="ai-grid-2">' +
             '<div class="ai-card ai-card-structure">' +
-              '<h3>Portfolio Structure</h3>' +
+              '<h3>' + escHtml(L.structure) + '</h3>' +
               (struct.headline ? '<div class="ai-card-headline">' + escHtml(struct.headline) + '</div>' : '') +
               (struct.narrative ? '<p>' + escHtml(struct.narrative) + '</p>' : '') +
-              renderBullets(struct.key_drivers) +
+              renderBullets(struct.key_drivers, L.noItems) +
             '</div>' +
-            '<div class="ai-card ai-card-wig">' +
-              '<h3>Allocation vs. WIG Index</h3>' +
-              (wig.headline ? '<div class="ai-card-headline">' + escHtml(wig.headline) + '</div>' : '') +
-              (wig.narrative ? '<p>' + escHtml(wig.narrative) + '</p>' : '') +
-              renderBullets(wig.comparison_points) +
-            '</div>' +
-          '</div>' +
-          '<div class="ai-grid-2">' +
             '<div class="ai-card ai-card-strengths">' +
-              '<h3>Key Strengths</h3>' +
-              renderBullets(dataObj.strengths) +
+              '<h3>' + escHtml(L.strengths) + '</h3>' +
+              renderBullets(dataObj.strengths, L.noItems) +
             '</div>' +
             '<div class="ai-card ai-card-weaknesses">' +
-              '<h3>Weaknesses &amp; Risk Blind Spots</h3>' +
-              renderBullets(dataObj.weaknesses) +
+              '<h3>' + escHtml(L.weaknesses) + '</h3>' +
+              renderBullets(dataObj.weaknesses, L.noItems) +
             '</div>' +
-          '</div>' +
-          '<div class="ai-card ai-card-actions">' +
-            '<h3>Observations to Monitor</h3>' +
-            renderBullets(dataObj.actionable_observations) +
+            '<div class="ai-card ai-card-signals">' +
+              '<h3>' + escHtml(L.signals) + '</h3>' +
+              (sig.headline ? '<div class="ai-card-headline">' + escHtml(sig.headline) + '</div>' : '') +
+              (sig.narrative ? '<p>' + escHtml(sig.narrative) + '</p>' : '') +
+              renderBullets(sig.highlights, L.noItems) +
+            '</div>' +
+            '<div class="ai-card ai-card-actions">' +
+              '<h3>' + escHtml(L.takeaways) + '</h3>' +
+              renderBullets(takeaways, L.noItems) +
+            '</div>' +
           '</div>';
+      }
+
+      function renderChatMarkdown(rawText) {
+        const lines = String(rawText || '').replace(/\\r\\n/g, '\\n').split('\\n');
+        let html = '';
+        let inList = false;
+        function inlineFmt(s) {
+          return escHtml(s)
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+        }
+        lines.forEach(function(rawLine) {
+          const line = rawLine.trim();
+          if (!line) {
+            if (inList) { html += '</ul>'; inList = false; }
+            return;
+          }
+          const bulletMatch = line.match(/^(?:[-*•]|\\d+\\.)\\s+(.*)$/);
+          if (bulletMatch) {
+            if (!inList) { html += '<ul>'; inList = true; }
+            html += '<li>' + inlineFmt(bulletMatch[1]) + '</li>';
+          } else {
+            if (inList) { html += '</ul>'; inList = false; }
+            html += '<p>' + inlineFmt(line) + '</p>';
+          }
+        });
+        if (inList) html += '</ul>';
+        return html || '<p></p>';
       }
 
       async function browserDirectGemini(model, systemText, contents, jsonMode) {
         if (!aiSessionKey) {
-          throw new Error('Open "API Key Settings" and enter your Google AI Studio API key for this browser session.');
+          throw new Error('Open "API Keys" and enter your Google AI Studio API key for this browser session.');
         }
         const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
-        const genConfig = { temperature: jsonMode ? 0.3 : 0.4 };
+        const genConfig = { temperature: 0.3 };
+        if (/^gemini-(4|3\\.8)/i.test(model)) genConfig.thinkingConfig = { thinkingLevel: 'LOW' };
         if (jsonMode) genConfig.responseMimeType = 'application/json';
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiSessionKey },
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: systemText }] },
-            contents: contents,
-            generationConfig: genConfig
-          })
-        });
-        const payload = await resp.json().catch(function() { return {}; });
-        if (!resp.ok) {
+        const retryWaits = [1500, 3000];
+        for (let attempt = 0; attempt <= retryWaits.length; attempt++) {
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiSessionKey },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemText }] },
+              contents: contents,
+              generationConfig: genConfig
+            })
+          });
+          const payload = await resp.json().catch(function() { return {}; });
+          if (resp.ok) {
+            const parts = (((payload.candidates || [])[0] || {}).content || {}).parts || [];
+            const text = parts.filter(function(p) { return p && !p.thought && p.text; }).map(function(p) { return p.text || ''; }).join('').trim();
+            if (!text) throw new Error('Gemini returned an empty response.');
+            return text;
+          }
+          if (resp.status === 503 && attempt < retryWaits.length) {
+            await new Promise(function(r) { setTimeout(r, retryWaits[attempt]); });
+            continue;
+          }
           const msg = (payload && payload.error && payload.error.message) || ('Gemini API error (' + resp.status + ')');
           throw new Error(msg.replace(aiSessionKey, '[REDACTED]'));
         }
-        const parts = (((payload.candidates || [])[0] || {}).content || {}).parts || [];
-        const text = parts.map(function(p) { return p.text || ''; }).join('\\n').trim();
-        if (!text) throw new Error('Gemini returned an empty response.');
-        return text;
+        throw new Error('Selected model "' + model + '" is temporarily overloaded. Please retry.');
       }
 
       async function runAiAnalysis() {
@@ -5318,14 +5835,14 @@ _LIVE_SCRIPT = """
             settingsDrawer.hidden = false;
             if (settingsToggle) settingsToggle.setAttribute('aria-expanded', 'true');
           }
-          setError('Please enter your free Google AI Studio API key in API Key Settings above.');
+          setError('Please enter your free Google AI Studio API key in API Keys above.');
           return;
         }
         aiBusy = true;
-        if (genBtn) { genBtn.disabled = true; genBtn.textContent = 'Analyzing…'; }
+        if (genBtn) { genBtn.disabled = true; genBtn.textContent = lang === 'pl' ? 'Tworzenie…' : 'Creating…'; }
         outputEl.innerHTML =
           '<div class="ai-loading-box"><span class="ai-spinner" aria-hidden="true"></span>' +
-          '<span>Running ' + escHtml(model) + ' on your portfolio metrics…</span></div>';
+          '<span>' + escHtml(lang === 'pl' ? ('Analizowanie portfela modelem ' + model + '…') : ('Running ' + model + ' on your portfolio & market radar…')) + '</span></div>';
         try {
           let result;
           if (hasDesktopAiBridge()) {
@@ -5333,29 +5850,37 @@ _LIVE_SCRIPT = """
             if (!result || !result.ok) throw new Error((result && result.error) || 'AI analysis failed.');
             result = result.analysis;
           } else {
-            const langLine = lang === 'pl' ? 'Write all JSON field values in Polish.' : 'Write all JSON field values in English.';
-            const sys = 'You are a quantitative portfolio analyst. Analyze ONLY the supplied JSON. Return JSON with keys: portfolio_archetype, risk_profile, executive_summary, portfolio_structure {headline, narrative, key_drivers[]}, strengths[], weaknesses[], wig_allocation_comparison {headline, narrative, comparison_points[]}, actionable_observations[]. ' + langLine;
+            const langLine = lang === 'pl'
+              ? 'CRITICAL: Write 100% of EVERY JSON field value in natural, clean Polish with ZERO English headings or English finance jargon.'
+              : 'Write 100% of EVERY JSON field value in clear, crisp English.';
+            const sys = 'You are a quantitative portfolio analyst. Analyze ONLY the supplied JSON (including external_enrichment). Return JSON with keys: portfolio_archetype, risk_profile, executive_summary, portfolio_structure {headline, narrative, key_drivers[]}, strengths[], weaknesses[], earnings_and_analyst_signals {headline, narrative, highlights[]}, key_takeaways[]. Do NOT discuss WIG/GPW comparisons. ' + langLine;
             const raw = await browserDirectGemini(model, sys, [{ role: 'user', parts: [{ text: JSON.stringify(AI_CONTEXT) }] }], true);
             const cleaned = raw.replace(/^```json\\s*|```$/g, '').trim();
             result = JSON.parse(cleaned);
             result.mode = 'live';
             result.model = model;
+            result.language = lang;
           }
           renderAiAnalysis(result);
         } catch (err) {
           setError(err && err.message ? err.message : String(err));
-          renderAiAnalysis(AI_INITIAL || null);
+          renderAiAnalysis(latestAnalysis);
         } finally {
           aiBusy = false;
-          if (genBtn) { genBtn.disabled = false; genBtn.textContent = 'Generate AI Analysis'; }
+          if (genBtn) { genBtn.disabled = false; genBtn.textContent = 'Create Portfolio Summary'; }
         }
       }
 
-      function appendChatMessage(role, text) {
+      function appendChatMessage(role, text, modelUsed) {
         if (!chatThread) return;
         const div = document.createElement('div');
         div.className = 'ai-chat-msg ' + (role === 'user' ? 'is-user' : (role === 'error' ? 'is-error' : 'is-assistant'));
-        div.textContent = text;
+        if (role === 'assistant') {
+          const tag = modelUsed ? ('<div class="ai-chat-model-tag">Model: ' + escHtml(modelUsed) + '</div>') : '';
+          div.innerHTML = renderChatMarkdown(text) + tag;
+        } else {
+          div.textContent = text;
+        }
         chatThread.appendChild(div);
         div.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
@@ -5364,13 +5889,14 @@ _LIVE_SCRIPT = """
         const q = (questionText || '').trim();
         if (!q || aiBusy) return;
         const model = (modelSel && modelSel.value) || 'gemini-4-hydrogen';
+        const lang = (langSel && langSel.value) || 'en';
         setError('');
         if (!hasDesktopAiBridge() && !aiSessionKey) {
           if (settingsDrawer) {
             settingsDrawer.hidden = false;
             if (settingsToggle) settingsToggle.setAttribute('aria-expanded', 'true');
           }
-          appendChatMessage('error', 'Connect your own Google AI Studio key in API Key Settings above to ask live questions.');
+          appendChatMessage('error', 'Connect your own Google AI Studio key in API Keys above to ask live questions.');
           return;
         }
         appendChatMessage('user', q);
@@ -5379,15 +5905,17 @@ _LIVE_SCRIPT = """
         if (chatSendBtn) { chatSendBtn.disabled = true; chatSendBtn.textContent = 'Thinking…'; }
         try {
           let answer = '';
+          let usedModel = model;
           if (hasDesktopAiBridge() && window.pywebview.api.ask_ai_question) {
-            const res = await window.pywebview.api.ask_ai_question(q, model, aiChatHistory.slice(-6), CURRENCY);
+            const res = await window.pywebview.api.ask_ai_question(q, model, aiChatHistory.slice(-6), CURRENCY, lang);
             if (!res || !res.ok) throw new Error((res && res.error) || 'Question failed.');
             answer = res.answer || '';
+            usedModel = res.model || model;
           } else {
-            const sys = 'You are a portfolio analytics assistant. Answer concisely in the same language as the question using only the supplied JSON. Non-advisory.';
+            const sys = 'You are an honest portfolio analytics assistant. Answer concisely in the exact language of the question using ONLY the supplied PORTFOLIO_JSON (including external_enrichment). STRICT HONESTY RULE: If the requested factual information is NOT present in PORTFOLIO_JSON, do NOT guess or fabricate — state clearly that you do not have access to that data and cannot answer that question. Format with clean Markdown bullets. Non-advisory.';
             const contents = [
-              { role: 'user', parts: [{ text: 'Portfolio JSON:\\n' + JSON.stringify(AI_CONTEXT) }] },
-              { role: 'model', parts: [{ text: 'Ready.' }] }
+              { role: 'user', parts: [{ text: 'PORTFOLIO_JSON:\\n' + JSON.stringify(AI_CONTEXT) }] },
+              { role: 'model', parts: [{ text: 'Understood. I will answer strictly from PORTFOLIO_JSON and openly state if data is unavailable.' }] }
             ];
             aiChatHistory.slice(-6).forEach(function(t) {
               contents.push({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }] });
@@ -5397,14 +5925,459 @@ _LIVE_SCRIPT = """
           }
           aiChatHistory.push({ role: 'user', text: q });
           aiChatHistory.push({ role: 'assistant', text: answer });
-          appendChatMessage('assistant', answer);
+          appendChatMessage('assistant', answer, usedModel);
         } catch (err) {
           appendChatMessage('error', err && err.message ? err.message : String(err));
         } finally {
           aiBusy = false;
-          if (chatSendBtn) { chatSendBtn.disabled = false; chatSendBtn.textContent = 'Ask Gemini'; }
+          if (chatSendBtn) { chatSendBtn.disabled = false; chatSendBtn.textContent = 'Ask AI'; }
         }
       }
+
+      // --- Earnings & Revisions Radar Renderer ---
+      function renderRadar(radarObj) {
+        const srcWrap = document.getElementById('radar-source-pills');
+        const kpiWrap = document.getElementById('radar-kpi-row');
+        const tblWrap = document.getElementById('radar-table-wrap');
+        const newsWrap = document.getElementById('radar-news-wrap');
+        if (!tblWrap) return;
+
+        const r = radarObj || { mode: 'live', holdings: [], summary: {} };
+        const holdings = Array.isArray(r.holdings) ? r.holdings : [];
+        const sum = r.summary || {};
+
+        if (srcWrap) {
+          if (r.mode === 'demo') {
+            srcWrap.innerHTML = '<span class="radar-src-pill is-demo">Synthetic Demo Radar</span>';
+          } else {
+            srcWrap.innerHTML =
+              '<span class="radar-src-pill">Yahoo Finance</span>' +
+              (r.finnhub_configured
+                ? '<span class="radar-src-pill is-fh">Finnhub Connected</span>'
+                : '<span class="radar-src-pill">Finnhub Optional</span>');
+          }
+        }
+
+        if (kpiWrap) {
+          const wUp = sum.weighted_target_upside_pct;
+          const upTone = wUp == null ? 'neutral' : (wUp >= 0 ? 'pos' : 'neg');
+          const upVal = wUp == null ? '—' : ((wUp >= 0 ? '+' : '') + Number(wUp).toFixed(1) + '%');
+          const covW = Number(sum.covered_weight_pct || 0).toFixed(1);
+
+          const u30 = Number(sum.eps_revisions_30d_up || 0);
+          const d30 = Number(sum.eps_revisions_30d_down || 0);
+          const revTone = (u30 === 0 && d30 === 0) ? 'neutral' : (u30 >= d30 ? 'pos' : 'neg');
+          const revVal = '+' + u30 + ' / −' + d30;
+
+          const nxt = sum.next_earnings;
+          const nxtVal = nxt && nxt.symbol ? (nxt.symbol + ' · ' + nxt.date) : 'No upcoming dates';
+
+          kpiWrap.innerHTML =
+            buildStatCardJs('Weighted target upside', upVal, 'across ' + covW + '% analyst-covered equity weight', upTone, null, '') +
+            buildStatCardJs('30-day EPS revisions', revVal, 'upward vs downward analyst estimate revisions', revTone, null, '') +
+            buildStatCardJs('Next upcoming earnings', nxtVal, 'earliest scheduled earnings release', 'neutral', null, '');
+        }
+
+        if (!holdings.length) {
+          tblWrap.innerHTML = '<p class="muted" style="padding: 12px 4px;">No active equity holdings available for radar coverage.</p>';
+          if (newsWrap) newsWrap.innerHTML = '';
+          return;
+        }
+
+        function consClass(label) {
+          const low = String(label || '').toLowerCase();
+          if (low.includes('buy')) return 'radar-cons-buy';
+          if (low.includes('hold')) return 'radar-cons-hold';
+          if (low.includes('sell') || low.includes('under')) return 'radar-cons-sell';
+          return 'radar-cons-neutral';
+        }
+
+        function buildRangeBar(cur, low, mean, high) {
+          if (cur == null || mean == null || low == null || high == null || high <= low) return '';
+          const minB = Math.min(low, cur);
+          const maxB = Math.max(high, cur);
+          const span = Math.max(0.0001, maxB - minB);
+          const pLow = ((low - minB) / span) * 100;
+          const pHigh = ((high - minB) / span) * 100;
+          const pCur = ((cur - minB) / span) * 100;
+          const pMean = ((mean - minB) / span) * 100;
+          return (
+            '<div class="radar-range-bar" title="Low: ' + fmtNum(low, 2) + ' · Current: ' + fmtNum(cur, 2) + ' · Mean: ' + fmtNum(mean, 2) + ' · High: ' + fmtNum(high, 2) + '">' +
+              '<div class="radar-range-fill" style="left:' + pLow.toFixed(1) + '%;width:' + Math.max(4, pHigh - pLow).toFixed(1) + '%;"></div>' +
+              '<div class="radar-range-mean" style="left:' + pMean.toFixed(1) + '%;"></div>' +
+              '<div class="radar-range-cur" style="left:' + pCur.toFixed(1) + '%;"></div>' +
+            '</div>' +
+            '<div class="radar-range-bounds"><span>L ' + fmtNum(low, 1) + '</span><span>H ' + fmtNum(high, 1) + '</span></div>'
+          );
+        }
+
+        const rowsHtml = holdings.map(function(h) {
+          const curPx = h.current_price;
+          const tMean = h.target_mean;
+          const upside = h.target_upside_pct;
+          let targetCell = '<span class="muted">No analyst target</span>';
+          if (tMean != null) {
+            const upCls = upside == null ? 'is-flat' : (upside > 0 ? 'is-pos' : (upside < 0 ? 'is-neg' : 'is-flat'));
+            const upTxt = upside == null ? '' : ('<span class="radar-upside-pill ' + upCls + '">' + (upside >= 0 ? '+' : '') + Number(upside).toFixed(1) + '%</span>');
+            targetCell =
+              '<div class="radar-target-wrap">' +
+                '<div class="radar-target-nums"><span>' + (curPx != null ? fmtNum(curPx, 2) : '—') + ' → <strong>' + fmtNum(tMean, 2) + '</strong></span>' + upTxt + '</div>' +
+                buildRangeBar(curPx, h.target_low, tMean, h.target_high) +
+              '</div>';
+          } else if (curPx != null) {
+            targetCell = '<span class="muted">' + fmtNum(curPx, 2) + ' · No target</span>';
+          }
+
+          const cnt = Number(h.analyst_count || 0);
+          const consText = (h.consensus || 'No rating') + (cnt > 0 ? (' (' + cnt + ')') : '');
+          const consCell = '<span class="radar-cons-pill ' + consClass(h.consensus) + '">' + escHtml(consText) + '</span>';
+
+          let revCell = '<span class="muted">—</span>';
+          if (h.eps_rev_up_30d != null || h.eps_rev_down_30d != null) {
+            const trend90 = h.eps_trend_change_90d_pct;
+            const trendTxt = trend90 != null
+              ? '<div class="radar-rev-trend">90d EPS trend: <strong>' + (trend90 >= 0 ? '+' : '') + Number(trend90).toFixed(1) + '%</strong></div>'
+              : '';
+            revCell =
+              '<div class="radar-rev-pair">' +
+                '<span class="radar-rev-up">+' + Number(h.eps_rev_up_30d || 0) + '</span>' +
+                '<span class="radar-rev-dn">−' + Number(h.eps_rev_down_30d || 0) + '</span>' +
+              '</div>' + trendTxt;
+          }
+
+          const lastE = Array.isArray(h.last_earnings) && h.last_earnings.length ? h.last_earnings[0] : null;
+          let earnParts = [];
+          if (h.next_earnings_date) earnParts.push('<div><strong>' + escHtml(h.next_earnings_date) + '</strong></div>');
+          if (lastE && lastE.surprise_pct != null) {
+            const sPct = Number(lastE.surprise_pct);
+            const sCls = sPct >= 0 ? 'is-pos' : 'is-neg';
+            const sLbl = (sPct >= 0 ? 'Beat +' : 'Miss ') + sPct.toFixed(1) + '%';
+            earnParts.push('<span class="radar-upside-pill ' + sCls + '" style="margin-top:3px;display:inline-block;">' + escHtml(sLbl) + '</span>');
+          }
+          const earnCell = earnParts.length ? earnParts.join('') : '<span class="muted">—</span>';
+
+          const act = Array.isArray(h.recent_actions) && h.recent_actions.length ? h.recent_actions[0] : null;
+          let actCell = '<span class="muted">—</span>';
+          if (act && act.firm) {
+            const ptPart = act.price_target != null ? (' · PT ' + fmtNum(act.price_target, 1)) : '';
+            const gradePart = act.to_grade ? (' · ' + act.to_grade) : '';
+            const ptAct = act.pt_action ? (' (' + act.pt_action + ')') : '';
+            actCell =
+              '<div class="radar-action-text"><strong>' + escHtml(act.firm) + '</strong>' + escHtml(gradePart + ptPart + ptAct) + '</div>' +
+              (act.date ? '<div class="radar-action-date">' + escHtml(act.date) + '</div>' : '');
+          }
+
+          return (
+            '<tr>' +
+              '<td><div class="radar-sym-cell"><span class="radar-sym-main">' + escHtml(h.symbol || '') + '</span><span class="radar-sym-sub">' + Number(h.weight_pct || 0).toFixed(1) + '% · ' + escHtml(h.currency || '') + '</span></div></td>' +
+              '<td>' + targetCell + '</td>' +
+              '<td>' + consCell + '</td>' +
+              '<td>' + revCell + '</td>' +
+              '<td>' + earnCell + '</td>' +
+              '<td>' + actCell + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+
+        tblWrap.innerHTML =
+          '<table class="data" id="radar-table">' +
+            '<thead><tr>' +
+              '<th>Holding</th>' +
+              '<th>Price → Mean Target</th>' +
+              '<th>Consensus</th>' +
+              '<th>EPS Revisions (30d)</th>' +
+              '<th>Next Earnings / Last Surprise</th>' +
+              '<th>Latest Analyst Action</th>' +
+            '</tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>';
+
+        if (newsWrap) {
+          const feed = Array.isArray(sum.news_feed) ? sum.news_feed.slice(0, 8) : [];
+          if (!feed.length) {
+            newsWrap.innerHTML = '';
+          } else {
+            const itemsHtml = feed.map(function(item) {
+              const titleHtml = item.url
+                ? '<a class="radar-news-headline" href="' + escHtml(item.url) + '" target="_blank" rel="noopener noreferrer">' + escHtml(item.headline || '') + '</a>'
+                : '<span class="radar-news-headline">' + escHtml(item.headline || '') + '</span>';
+              return (
+                '<div class="radar-news-item">' +
+                  '<span class="radar-news-sym">' + escHtml(item.symbol || '') + '</span>' +
+                  titleHtml +
+                  '<span class="radar-news-meta">' + escHtml([item.source, item.date].filter(Boolean).join(' · ')) + '</span>' +
+                '</div>'
+              );
+            }).join('');
+            newsWrap.innerHTML =
+              '<h3 class="radar-news-title">Latest Portfolio Headlines</h3>' +
+              '<div class="radar-news-list">' + itemsHtml + '</div>';
+          }
+        }
+      }
+
+      if (radarRefreshBtn) {
+        radarRefreshBtn.addEventListener('click', async function() {
+          if (IS_DEMO) {
+            if (radarNoteEl) {
+              radarNoteEl.className = 'ai-inline-feedback';
+              radarNoteEl.textContent = 'Demo mode uses synthetic offline radar data. Open a real XTB export in the Desktop app to fetch live Yahoo Finance & Finnhub updates.';
+            }
+            return;
+          }
+          if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.refresh_ai_radar) {
+            if (radarNoteEl) {
+              radarNoteEl.className = 'ai-inline-feedback';
+              radarNoteEl.textContent = 'Live radar refresh is available inside the Desktop app.';
+            }
+            return;
+          }
+          radarRefreshBtn.disabled = true;
+          radarRefreshBtn.textContent = 'Refreshing…';
+          if (radarNoteEl) { radarNoteEl.className = 'ai-inline-feedback'; radarNoteEl.textContent = 'Fetching fresh Yahoo Finance & Finnhub data…'; }
+          try {
+            const res = await window.pywebview.api.refresh_ai_radar(CURRENCY);
+            if (!res || !res.ok) throw new Error((res && res.error) || 'Radar refresh failed.');
+            AI_RADAR = res.radar;
+            if (res.external_enrichment && AI_CONTEXT) {
+              AI_CONTEXT.external_enrichment = res.external_enrichment;
+            }
+            renderRadar(AI_RADAR);
+            if (radarNoteEl) {
+              radarNoteEl.className = 'ai-inline-feedback';
+              radarNoteEl.textContent = 'Radar updated with fresh market data and synced to AI context.';
+            }
+          } catch (err) {
+            if (radarNoteEl) {
+              radarNoteEl.className = 'ai-inline-feedback is-error';
+              radarNoteEl.textContent = err && err.message ? err.message : String(err);
+            }
+          } finally {
+            radarRefreshBtn.disabled = false;
+            radarRefreshBtn.textContent = 'Refresh live radar';
+          }
+        });
+      }
+
+      // --- Interactive What-If Stress Test ---
+      (function initStressTest() {
+        const eqSlider = document.getElementById('stress-eq');
+        const techSlider = document.getElementById('stress-tech');
+        const topSlider = document.getElementById('stress-top');
+        const usdSlider = document.getElementById('stress-usd');
+        const eurSlider = document.getElementById('stress-eur');
+        const resetBtn = document.getElementById('stress-reset-btn');
+        const askBtn = document.getElementById('stress-ask-ai-btn');
+        const projNavEl = document.getElementById('stress-projected-nav');
+        const baseSubEl = document.getElementById('stress-baseline-sub');
+        const impactValEl = document.getElementById('stress-impact-val');
+        const impactSubEl = document.getElementById('stress-impact-sub');
+        const impactCardEl = document.getElementById('stress-impact-card');
+        const worstHoldEl = document.getElementById('stress-worst-holding');
+        const worstSubEl = document.getElementById('stress-worst-sub');
+        const breakdownEl = document.getElementById('stress-breakdown-wrap');
+        if (!eqSlider || !STRESS_DATA) return;
+
+        const PRESETS = {
+          correction: { eq: -15, tech: 0, top: 0, usd: 0, eur: 0, label: 'Market Correction (-15%)' },
+          tech_selloff: { eq: -10, tech: -20, top: 0, usd: 0, eur: 0, label: 'Tech / AI Sell-off (-30%)' },
+          bear_market: { eq: -35, tech: -10, top: 0, usd: 8, eur: 5, label: 'Severe Bear Market (-35%)' },
+          strong_pln: { eq: 0, tech: 0, top: 0, usd: -10, eur: -10, label: 'Strong PLN (FX -10%)' },
+          top_crash: { eq: 0, tech: 0, top: -40, usd: 0, eur: 0, label: (STRESS_DATA.top_symbol || 'Top Holding') + ' Crash (-40%)' }
+        };
+
+        let lastStressSnapshot = null;
+
+        function setValLabel(id, num) {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.textContent = (num > 0 ? '+' : '') + num + '%';
+          el.classList.toggle('is-neg', num < 0);
+          el.classList.toggle('is-pos', num > 0);
+        }
+
+        function computeStress() {
+          const eqPct = Number(eqSlider.value || 0);
+          const techPct = Number(techSlider.value || 0);
+          const topPct = Number(topSlider.value || 0);
+          const usdPct = Number(usdSlider.value || 0);
+          const eurPct = Number(eurSlider.value || 0);
+
+          setValLabel('stress-eq-val', eqPct);
+          setValLabel('stress-tech-val', techPct);
+          setValLabel('stress-top-val', topPct);
+          setValLabel('stress-usd-val', usdPct);
+          setValLabel('stress-eur-val', eurPct);
+
+          const cur = STRESS_DATA.currency || CURRENCY.toUpperCase();
+          const baseNav = Number(STRESS_DATA.total_nav || 0);
+          const fxVsPln = { PLN: 1.0, USD: 1.0 + usdPct / 100.0, EUR: 1.0 + eurPct / 100.0 };
+          const repMult = fxVsPln[cur] || 1.0;
+
+          const rows = [];
+          let projectedHoldings = 0;
+          (STRESS_DATA.holdings || []).forEach(function(h) {
+            const eqShock = eqPct + (h.is_tech_growth ? techPct : 0) + (h.is_top_holding ? topPct : 0);
+            const priceMult = Math.max(0.05, 1.0 + eqShock / 100.0);
+            const fxMult = (fxVsPln[h.currency] || 1.0) / repMult;
+            const projVal = Number(h.market_value || 0) * priceMult * fxMult;
+            const delta = projVal - Number(h.market_value || 0);
+            const effPct = h.market_value > 0 ? (delta / h.market_value) * 100.0 : 0.0;
+            projectedHoldings += projVal;
+            rows.push({
+              symbol: h.symbol,
+              sector: h.sector,
+              currency: h.currency,
+              currentVal: Number(h.market_value || 0),
+              projectedVal: projVal,
+              delta: delta,
+              effPct: effPct,
+              isCash: false
+            });
+          });
+
+          const cashBase = Number(STRESS_DATA.cash_total || 0);
+          let projectedCash = 0;
+          const cashMap = STRESS_DATA.cash_by_currency || {};
+          Object.keys(cashMap).forEach(function(ccy) {
+            projectedCash += Number(cashMap[ccy] || 0) * ((fxVsPln[ccy] || 1.0) / repMult);
+          });
+          if (cashBase > 0 && projectedCash === 0) projectedCash = cashBase;
+          const cashDelta = projectedCash - cashBase;
+
+          const projectedNav = projectedHoldings + projectedCash;
+          const totalDelta = projectedNav - baseNav;
+          const totalPct = baseNav > 0 ? (totalDelta / baseNav) * 100.0 : 0.0;
+
+          if (projNavEl) projNavEl.textContent = fmtNum(projectedNav, 2) + ' ' + cur;
+          if (baseSubEl) baseSubEl.textContent = 'Baseline NAV: ' + fmtNum(baseNav, 2) + ' ' + cur;
+          if (impactValEl) impactValEl.textContent = (totalDelta >= 0 ? '+' : '') + fmtNum(totalDelta, 2) + ' ' + cur;
+          if (impactSubEl) impactSubEl.textContent = (totalPct >= 0 ? '+' : '') + totalPct.toFixed(2) + '% vs current NAV';
+          if (impactCardEl) {
+            impactCardEl.classList.remove('stat-pos', 'stat-neg');
+            if (totalDelta > 0.01) impactCardEl.classList.add('stat-pos');
+            else if (totalDelta < -0.01) impactCardEl.classList.add('stat-neg');
+          }
+
+          const sortedByImpact = rows.slice().sort(function(a, b) { return Math.abs(b.delta) - Math.abs(a.delta); });
+          const worst = sortedByImpact.length && Math.abs(sortedByImpact[0].delta) > 0.01 ? sortedByImpact[0] : null;
+          if (worstHoldEl && worstSubEl) {
+            if (worst) {
+              worstHoldEl.textContent = worst.symbol + ' (' + (worst.effPct >= 0 ? '+' : '') + worst.effPct.toFixed(1) + '%)';
+              worstSubEl.textContent = (worst.delta >= 0 ? '+' : '') + fmtNum(worst.delta, 2) + ' ' + cur + ' impact';
+            } else {
+              worstHoldEl.textContent = 'No shock active';
+              worstSubEl.textContent = 'Select a preset or move any slider';
+            }
+          }
+
+          if (breakdownEl) {
+            const displayRows = sortedByImpact.slice();
+            if (cashBase > 0.01) {
+              displayRows.push({
+                symbol: 'Cash balances',
+                sector: 'Liquidity',
+                currency: 'Multi',
+                currentVal: cashBase,
+                projectedVal: projectedCash,
+                delta: cashDelta,
+                effPct: cashBase > 0 ? (cashDelta / cashBase) * 100.0 : 0.0,
+                isCash: true
+              });
+            }
+            const tbodyHtml = displayRows.map(function(row) {
+              const cls = row.delta > 0.01 ? 'pos' : (row.delta < -0.01 ? 'neg' : '');
+              return (
+                '<tr>' +
+                  '<td><strong>' + escHtml(row.symbol) + '</strong> <span class="muted" style="font-size:11.5px;">' + escHtml(row.sector || '') + '</span></td>' +
+                  '<td>' + escHtml(row.currency) + '</td>' +
+                  '<td class="num">' + fmtNum(row.currentVal, 2) + ' ' + cur + '</td>' +
+                  '<td class="num ' + cls + '">' + (row.effPct >= 0 ? '+' : '') + row.effPct.toFixed(1) + '%</td>' +
+                  '<td class="num">' + fmtNum(row.projectedVal, 2) + ' ' + cur + '</td>' +
+                  '<td class="num ' + cls + '"><strong>' + (row.delta >= 0 ? '+' : '') + fmtNum(row.delta, 2) + ' ' + cur + '</strong></td>' +
+                '</tr>'
+              );
+            }).join('');
+            breakdownEl.innerHTML =
+              '<table class="data" id="stress-breakdown-table">' +
+                '<thead><tr>' +
+                  '<th>Position</th>' +
+                  '<th>Currency</th>' +
+                  '<th class="num">Current Value</th>' +
+                  '<th class="num">Effective Shock</th>' +
+                  '<th class="num">Projected Value</th>' +
+                  '<th class="num">Impact (' + escHtml(cur) + ')</th>' +
+                '</tr></thead>' +
+                '<tbody>' + tbodyHtml + '</tbody>' +
+              '</table>';
+          }
+
+          lastStressSnapshot = {
+            eqPct: eqPct, techPct: techPct, topPct: topPct, usdPct: usdPct, eurPct: eurPct,
+            cur: cur, baseNav: baseNav, projectedNav: projectedNav, totalDelta: totalDelta, totalPct: totalPct,
+            topMovers: sortedByImpact.slice(0, 3)
+          };
+        }
+
+        function clearActivePresets() {
+          document.querySelectorAll('[data-stress-preset]').forEach(function(b) { b.classList.remove('active'); });
+        }
+
+        [eqSlider, techSlider, topSlider, usdSlider, eurSlider].forEach(function(sl) {
+          sl.addEventListener('input', function() {
+            clearActivePresets();
+            computeStress();
+          });
+        });
+
+        document.querySelectorAll('[data-stress-preset]').forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            const key = btn.getAttribute('data-stress-preset');
+            const p = PRESETS[key];
+            if (!p) return;
+            eqSlider.value = String(p.eq);
+            techSlider.value = String(p.tech);
+            topSlider.value = String(p.top);
+            usdSlider.value = String(p.usd);
+            eurSlider.value = String(p.eur);
+            clearActivePresets();
+            btn.classList.add('active');
+            computeStress();
+          });
+        });
+
+        if (resetBtn) {
+          resetBtn.addEventListener('click', function() {
+            eqSlider.value = '0';
+            techSlider.value = '0';
+            topSlider.value = '0';
+            usdSlider.value = '0';
+            eurSlider.value = '0';
+            clearActivePresets();
+            computeStress();
+          });
+        }
+
+        if (askBtn) {
+          askBtn.addEventListener('click', function() {
+            if (!lastStressSnapshot) computeStress();
+            const s = lastStressSnapshot;
+            const isPl = langSel && langSel.value === 'pl';
+            const moversTxt = s.topMovers.map(function(m) {
+              return m.symbol + ' (' + (m.delta >= 0 ? '+' : '') + fmtNum(m.delta, 0) + ' ' + s.cur + ', ' + (m.effPct >= 0 ? '+' : '') + m.effPct.toFixed(1) + '%)';
+            }).join(', ');
+            const prompt = isPl
+              ? ('Oceń ten scenariusz stress-testu dla mojego portfela: akcje globalne ' + s.eqPct + '%, dodatkowy szok tech/wzrostowe ' + s.techPct + '%, dodatkowy szok największej pozycji (' + (STRESS_DATA.top_symbol || '') + ') ' + s.topPct + '%, zmiana USD/PLN ' + s.usdPct + '%, EUR/PLN ' + s.eurPct + '%. Symulacja zmienia NAV z ' + fmtNum(s.baseNav, 2) + ' ' + s.cur + ' do ' + fmtNum(s.projectedNav, 2) + ' ' + s.cur + ' (' + (s.totalDelta >= 0 ? '+' : '') + fmtNum(s.totalDelta, 2) + ' ' + s.cur + ', ' + (s.totalPct >= 0 ? '+' : '') + s.totalPct.toFixed(2) + '%). Najmocniej dotknięte pozycje: ' + moversTxt + '. Jakie są główne wnioski i najsłabsze punkty portfela w tym scenariuszu?')
+              : ('Evaluate this What-If Stress Test on my portfolio: global equities ' + s.eqPct + '%, tech/growth extra shock ' + s.techPct + '%, top holding (' + (STRESS_DATA.top_symbol || '') + ') extra shock ' + s.topPct + '%, USD/PLN ' + s.usdPct + '%, EUR/PLN ' + s.eurPct + '%. Simulated NAV moves from ' + fmtNum(s.baseNav, 2) + ' ' + s.cur + ' to ' + fmtNum(s.projectedNav, 2) + ' ' + s.cur + ' (' + (s.totalDelta >= 0 ? '+' : '') + fmtNum(s.totalDelta, 2) + ' ' + s.cur + ', ' + (s.totalPct >= 0 ? '+' : '') + s.totalPct.toFixed(2) + '%). Most affected holdings: ' + moversTxt + '. What are the key vulnerabilities and analytical takeaways?');
+            const chatPanel = document.getElementById('ai-chat-panel');
+            if (chatPanel) chatPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (chatInput) chatInput.value = prompt;
+            sendAiQuestion(prompt);
+          });
+        }
+
+        computeStress();
+      })();
 
       if (settingsToggle && settingsDrawer) {
         settingsToggle.addEventListener('click', function() {
@@ -5415,38 +6388,42 @@ _LIVE_SCRIPT = """
 
       if (saveKeyBtn && keyInput) {
         saveKeyBtn.addEventListener('click', async function() {
-          const val = (keyInput.value || '').trim();
+          const gVal = (keyInput.value || '').trim();
+          const fVal = fhKeyInput ? (fhKeyInput.value || '').trim() : '';
           const model = (modelSel && modelSel.value) || 'gemini-4-hydrogen';
-          if (!val) {
-            if (settingsFb) {
-              settingsFb.className = 'ai-inline-feedback is-error';
-              settingsFb.textContent = 'Enter a Google AI Studio API key first.';
-            }
-            return;
-          }
           if (window.pywebview && window.pywebview.api && window.pywebview.api.save_ai_config) {
-            const res = await window.pywebview.api.save_ai_config(val, model);
+            const res = await window.pywebview.api.save_ai_config(gVal || null, model, fVal || null);
             if (res && res.ok) {
               keyInput.value = '';
-              updateStatusPill(true, (res.status && res.status.source) || 'local_config');
+              if (fhKeyInput) fhKeyInput.value = '';
+              updateStatusUI(res.status || {});
               if (settingsFb) {
                 settingsFb.className = 'ai-inline-feedback';
-                settingsFb.textContent = 'Saved locally on your machine (never stored in reports or GitHub).';
+                settingsFb.textContent = fVal
+                  ? 'Saved locally on your machine. Click "Refresh live radar" below to load Finnhub surprises & news.'
+                  : 'Saved locally on your machine (never stored in reports or GitHub).';
               }
-              renderAiAnalysis(AI_INITIAL || null);
+              renderAiAnalysis(latestAnalysis);
             } else if (settingsFb) {
               settingsFb.className = 'ai-inline-feedback is-error';
-              settingsFb.textContent = (res && res.error) || 'Could not save API key.';
+              settingsFb.textContent = (res && res.error) || 'Could not save API keys.';
             }
           } else {
-            aiSessionKey = val;
+            if (!gVal) {
+              if (settingsFb) {
+                settingsFb.className = 'ai-inline-feedback is-error';
+                settingsFb.textContent = 'Enter a Google AI Studio API key for this browser session.';
+              }
+              return;
+            }
+            aiSessionKey = gVal;
             keyInput.value = '';
-            updateStatusPill(true, 'browser_session');
+            updateStatusUI({ configured: true, source: 'browser_session', finnhub_configured: fhConfigured });
             if (settingsFb) {
               settingsFb.className = 'ai-inline-feedback';
               settingsFb.textContent = 'Key active for this browser session only (not saved to disk).';
             }
-            renderAiAnalysis(AI_INITIAL || null);
+            renderAiAnalysis(latestAnalysis);
           }
         });
       }
@@ -5455,18 +6432,19 @@ _LIVE_SCRIPT = """
         clearKeyBtn.addEventListener('click', async function() {
           aiSessionKey = '';
           if (keyInput) keyInput.value = '';
+          if (fhKeyInput) fhKeyInput.value = '';
           if (window.pywebview && window.pywebview.api && window.pywebview.api.clear_ai_config) {
             const res = await window.pywebview.api.clear_ai_config();
             const st = (res && res.status) || {};
-            updateStatusPill(Boolean(st.configured), st.source || 'none');
+            updateStatusUI(st);
             if (settingsFb) {
               settingsFb.className = 'ai-inline-feedback';
               settingsFb.textContent = st.configured
-                ? 'Cleared saved UI key (still using key from .env / environment).'
-                : 'Cleared saved API key.';
+                ? 'Cleared saved UI keys (still reading keys from .env / environment).'
+                : 'Cleared saved API keys.';
             }
           } else {
-            updateStatusPill(false, 'none');
+            updateStatusUI({ configured: false, source: 'none', finnhub_configured: false, finnhub_source: 'none' });
             if (settingsFb) {
               settingsFb.className = 'ai-inline-feedback';
               settingsFb.textContent = 'Cleared browser session key.';
@@ -5491,6 +6469,7 @@ _LIVE_SCRIPT = """
       });
 
       renderAiAnalysis(AI_INITIAL || null);
+      renderRadar(AI_RADAR);
     })();
 
     // Company P&L interactive filters
@@ -5810,20 +6789,26 @@ def render_html_report(data: ReportData) -> str:
     # Panel 6: Polish PIT-38 Tax Settlement
     panel_pit38 = _pit38_section_html(data)
 
-    # Panel 7: AI Portfolio Insights (BYOK Gemini 4 Hydrogen)
-    ai_context = build_portfolio_ai_context(data)
+    # Panel 7: AI Portfolio Insights (BYOK Gemini 4 Hydrogen + Radar + What-If Stress Test)
+    radar_data = data.radar
+    if radar_data is None and data.is_demo:
+        radar_data = build_demo_radar(data.positions, currency=data.currency)
+    stress_data = build_stress_test_data(data)
+    ai_context = build_portfolio_ai_context(data, radar=radar_data)
     if data.is_demo:
         ai_status: dict[str, object] = {
             "configured": False,
             "source": "demo",
+            "finnhub_configured": False,
+            "finnhub_source": "demo",
             "model": DEFAULT_GEMINI_MODEL,
             "models": list(AVAILABLE_GEMINI_MODELS),
         }
-        ai_initial: dict[str, object] | None = build_demo_ai_preview(ai_context)
+        ai_initial: dict[str, object] | None = build_demo_ai_preview(ai_context, language="en")
     else:
         ai_status = ai_config_status()
         ai_initial = data.ai_analysis
-    panel_ai = _ai_section_html(data, ai_context, ai_status)
+    panel_ai = _ai_section_html(data, ai_status, stress_data)
 
     account_ids = ", ".join(account.account_id for account in data.accounts)
     live_script = (
@@ -5843,6 +6828,8 @@ def render_html_report(data: ReportData) -> str:
         .replace("__AI_CONTEXT_JSON__", json.dumps(ai_context).replace("<", "\\u003c"))
         .replace("__AI_STATUS_JSON__", json.dumps(ai_status).replace("<", "\\u003c"))
         .replace("__AI_INITIAL_JSON__", json.dumps(ai_initial).replace("<", "\\u003c"))
+        .replace("__AI_RADAR_JSON__", json.dumps(radar_data or {}).replace("<", "\\u003c"))
+        .replace("__STRESS_DATA_JSON__", json.dumps(stress_data).replace("<", "\\u003c"))
     )
 
     data_notice = (

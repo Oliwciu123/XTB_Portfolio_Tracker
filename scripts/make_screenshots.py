@@ -244,8 +244,20 @@ def capture_report(
         page.screenshot(path=IMAGES / "pit38.png", animations="disabled")
         section(page, "ai")
         page.mouse.move(2, 2)
-        page.evaluate("window.scrollTo(0, 0)")
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
         page.screenshot(path=IMAGES / "ai-insights.png", animations="disabled")
+        page.evaluate(
+            "document.getElementById('ai-radar-panel').scrollIntoView({block: 'start', behavior: 'instant'})"
+        )
+        page.wait_for_timeout(150)
+        page.screenshot(path=IMAGES / "ai-radar.png", animations="disabled")
+        page.locator('[data-stress-preset="tech_selloff"]').click()
+        page.evaluate(
+            "document.getElementById('ai-stress-panel').scrollIntoView({block: 'start', behavior: 'instant'})"
+        )
+        page.wait_for_timeout(150)
+        page.screenshot(path=IMAGES / "ai-stress.png", animations="disabled")
+        page.locator("#stress-reset-btn").click()
         for plot_id in (
             "chart-nav",
             "chart-deposits",

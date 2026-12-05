@@ -13,7 +13,7 @@ Turn one or more XTB Excel/CSV exports into a fast, interactive, self-contained 
 > **Portable desktop downloads (no Python required):**
 > [Download for Windows (`XTBPortfolioAnalyzer-Windows.zip`)](https://github.com/Oliwciu123/XTB_Portfolio_Tracker/releases/latest/download/XTBPortfolioAnalyzer-Windows.zip) ·
 > [Download for macOS (`XTBPortfolioAnalyzer-macOS.zip`)](https://github.com/Oliwciu123/XTB_Portfolio_Tracker/releases/latest/download/XTBPortfolioAnalyzer-macOS.zip) ·
-> [Release Notes (v1.5.0)](docs/RELEASE_NOTES_v1.5.0.md)
+> [Release Notes (v1.6.0)](docs/RELEASE_NOTES_v1.6.0.md)
 
 ![Portfolio overview: vibrant light theme, hero KPIs, deposit-aware NAV curve, and color-coded navigation](docs/images/dashboard.png)
 
@@ -31,7 +31,7 @@ Turn one or more XTB Excel/CSV exports into a fast, interactive, self-contained 
 | **Benchmarks & Returns** | Replays your exact external cash flows into S&P 500, NASDAQ-100, MSCI World, WIG20, or custom Yahoo Finance tickers, alongside a tiled monthly TWR heatmap. |
 | **Holdings & FX Attribution** | Instrument, currency, and sector allocation donuts, company P&L breakdown, filterable holdings ledger, and a clean split between pure price return and FX impact. |
 | **Polish PIT-38 Estimate** | `Decimal`-exact per-account FIFO lot matching, NBP Table A previous-business-day (`D-1`) FX conversion, foreign dividend withholding tax credit (capped at 19% per payment), year filters, and CSV export. |
-| **AI Portfolio Insights (BYOK)** | Optional **Gemini 4 Hydrogen** (free tier) analyst tab generating portfolio structure, strengths, weaknesses, **WIG** allocation comparison, and interactive Q&A using your own private API key — zero keys bundled or leaked. |
+| **AI Insights & Market Radar (BYOK)** | Optional **Gemini 4 Hydrogen** single-column portfolio summary (English or pure Polish), **Yahoo Finance + Finnhub Earnings & Revisions Radar** (price targets, 30d EPS revisions, surprises, news), **What-If Stress Test**, and honest data-grounded Q&A using your own private API keys. |
 | **Offline Indicator Guides** | Every metric card opens a concise definition popover and a full offline guide featuring typeset MathJax SVG equations, worked steps ending on your own portfolio figure, and reference interpretation bands. |
 | **100% Local & Single-File** | Plotly.js and MathJax SVG fonts are embedded directly inside one standalone `report.html` file — no external CDN requests, no telemetry, and full offline readability. |
 
@@ -96,10 +96,14 @@ Click any metric's info button for an instant summary, or open its full offline 
 
 ![Offline Sharpe ratio indicator guide with typeset MathJax formula](docs/images/indicator-guide.png)
 
-### AI Portfolio Insights (Bring Your Own Free Key)
-Analyzes your anonymized portfolio structure, strengths, weaknesses, and exposure vs. Poland's broad **WIG** index using Google's free-tier **Gemini 4 Hydrogen**, plus an interactive Q&A box. No API key is bundled — connect your own free Google AI Studio key in **API Key Settings** or `.env`.
+### AI Portfolio Summary, Earnings Radar & What-If Stress Test (BYOK)
+One-click single-column portfolio brief powered by **Gemini 4 Hydrogen** (English or pure Polish), enriched with a live **Earnings & Revisions Radar** (Yahoo Finance analyst targets, 30-day EPS revisions, upcoming earnings, plus optional Finnhub surprises & company news), an interactive **What-If Stress Test** simulator, and honest data-grounded Q&A. No API keys are bundled — connect your own free keys in **API Keys** or `.env`.
 
-![AI Portfolio Insights tab with structural metrics, WIG comparison, strengths, weaknesses, and interactive Q&A](docs/images/ai-insights.png)
+![AI Portfolio Summary in clean single-column editorial layout](docs/images/ai-insights.png)
+
+![Earnings & Revisions Radar with analyst price target range bars, consensus ratings, and 30-day EPS revisions](docs/images/ai-radar.png)
+
+![Interactive What-If Stress Test with shock presets, live sliders, and per-position impact breakdown](docs/images/ai-stress.png)
 
 ### Native Desktop Start Screen
 Drag-and-drop multi-currency XTB export picker built into a bright, vibrant desktop window.
