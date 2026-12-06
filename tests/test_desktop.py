@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from xtb_analyzer.parser import discover_export_files
-from xtb_analyzer.session import report_from_zip_bytes
+from stock_portfolio_tracker.parser import discover_export_files
+from stock_portfolio_tracker.session import report_from_zip_bytes
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -49,11 +49,11 @@ def test_zip_bytes_run_existing_report_pipeline(tmp_path: Path, monkeypatch):
         output_dir.mkdir(parents=True, exist_ok=True)
         report = output_dir / "report.html"
         report.write_text(
-            "<html><h1>XTB Portfolio Report</h1><h2>Overview</h2></html>", encoding="utf-8"
+            "<html><h1>Stock Portfolio Tracker</h1><h2>Overview</h2></html>", encoding="utf-8"
         )
         return report
 
-    monkeypatch.setattr("xtb_analyzer.session.generate_report", fake_generate_report)
+    monkeypatch.setattr("stock_portfolio_tracker.session.generate_report", fake_generate_report)
     archive = _history_zip(tmp_path)
     report = report_from_zip_bytes(
         archive.read_bytes(),
@@ -61,14 +61,14 @@ def test_zip_bytes_run_existing_report_pipeline(tmp_path: Path, monkeypatch):
         currency="pln",
         refresh_latest=False,
     )
-    assert "XTB Portfolio Report" in report.read_text(encoding="utf-8")
+    assert "Stock Portfolio Tracker" in report.read_text(encoding="utf-8")
     assert seen["currencies"] == ["EUR", "PLN", "USD"]
     assert seen["currency"] == "pln"
     assert seen["refresh_latest"] is False
 
 
 def test_windows_drop_fills_a_zip_path():
-    from xtb_analyzer.desktop import parse_dropped_paths
+    from stock_portfolio_tracker.desktop import parse_dropped_paths
 
     assert parse_dropped_paths("{C:/Users/me/history.zip}") == ["C:/Users/me/history.zip"]
     assert parse_dropped_paths("{C:\\Users\\me\\a.zip} {C:\\Users\\me\\notes.txt}") == [
@@ -80,7 +80,7 @@ def test_window_has_progress_and_no_offline_switch(tmp_path: Path, monkeypatch):
     pytest.importorskip("tkinter")
     import tkinter as tk
 
-    from xtb_analyzer.desktop import AnalyzerApp
+    from stock_portfolio_tracker.desktop import AnalyzerApp
 
     try:
         root = tk.Tk()
@@ -102,7 +102,7 @@ def test_window_has_progress_and_no_offline_switch(tmp_path: Path, monkeypatch):
     blob = " ".join(texts)
     assert "USD/EUR" not in blob
     assert "XTB PORTFOLIO ANALYZER" not in blob
-    assert "XTB Portfolio Tracker" in blob
+    assert "Stock Portfolio Tracker" in blob
     assert "Import your account history as a ZIP file to generate a report." in blob
     assert "Drop your history ZIP here" in blob
     assert app.progress is not None
@@ -117,7 +117,7 @@ def test_window_load_zip_without_opening_report(tmp_path: Path, monkeypatch):
     pytest.importorskip("tkinter")
     import tkinter as tk
 
-    from xtb_analyzer.desktop import AnalyzerApp
+    from stock_portfolio_tracker.desktop import AnalyzerApp
 
     try:
         root = tk.Tk()
@@ -134,7 +134,7 @@ def test_window_load_zip_without_opening_report(tmp_path: Path, monkeypatch):
         report.write_text("<html><h2>Overview</h2></html>", encoding="utf-8")
         return report
 
-    monkeypatch.setattr("xtb_analyzer.session.generate_report", fake_generate_report)
+    monkeypatch.setattr("stock_portfolio_tracker.session.generate_report", fake_generate_report)
     app = AnalyzerApp(root)
     report = app.load_zip(
         _history_zip(tmp_path),

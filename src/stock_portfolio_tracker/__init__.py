@@ -1,15 +1,15 @@
-"""XTB portfolio analyzer."""
+"""Stock Portfolio Tracker — interactive stock portfolio analytics, PIT-38 & AI insights."""
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
-from xtb_analyzer.attribution import FxAttribution, compute_fx_attribution
-from xtb_analyzer.benchmark import (
+from stock_portfolio_tracker.attribution import FxAttribution, compute_fx_attribution
+from stock_portfolio_tracker.benchmark import (
     build_benchmark_suite,
     build_deposit_benchmarks,
     build_nasdaq100_deposit_benchmark,
     build_sp500_deposit_benchmark,
 )
-from xtb_analyzer.charts import (
+from stock_portfolio_tracker.charts import (
     PLOTLY_SHOW_CONFIG,
     ReturnComparisonData,
     build_return_comparison_figure,
@@ -29,8 +29,8 @@ from xtb_analyzer.charts import (
     prepare_return_comparison_data,
     show_return_comparison_widget,
 )
-from xtb_analyzer.definitions import METRIC_DEFINITIONS, MetricDefinition, MetricRange
-from xtb_analyzer.flows import (
+from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS, MetricDefinition, MetricRange
+from stock_portfolio_tracker.flows import (
     aggregate_deposits_monthly,
     analyze_conversion_losses,
     attach_deposits_to_nav,
@@ -40,14 +40,14 @@ from xtb_analyzer.flows import (
     filter_deposit_operations,
     top_deposit_months,
 )
-from xtb_analyzer.metrics import (
+from stock_portfolio_tracker.metrics import (
     format_metrics_table,
     format_positions_table,
     format_realized_pnl_table,
     portfolio_snapshot,
 )
-from xtb_analyzer.models import Account, Transaction
-from xtb_analyzer.parser import (
+from stock_portfolio_tracker.models import Account, Transaction
+from stock_portfolio_tracker.parser import (
     default_data_dir,
     describe_export_discovery,
     discover_export_files,
@@ -55,10 +55,15 @@ from xtb_analyzer.parser import (
     load_accounts,
     load_csv,
 )
-from xtb_analyzer.report import collect_report_data, generate_report, render_html_report
-from xtb_analyzer.returns import ReturnMeasures, compute_return_measures, twr_daily_returns, xirr
-from xtb_analyzer.risk import RiskStats, compute_risk_stats
-from xtb_analyzer.tax import (
+from stock_portfolio_tracker.report import collect_report_data, generate_report, render_html_report
+from stock_portfolio_tracker.returns import (
+    ReturnMeasures,
+    compute_return_measures,
+    twr_daily_returns,
+    xirr,
+)
+from stock_portfolio_tracker.risk import RiskStats, compute_risk_stats
+from stock_portfolio_tracker.tax import (
     DividendTaxEntry,
     FifoLotMatch,
     NbpRateLookup,

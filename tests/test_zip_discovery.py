@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from xtb_analyzer.parser import discover_export_files, load_csv
-from xtb_analyzer.zip_import import ZipImportError, extract_xtb_zip
+from stock_portfolio_tracker.parser import discover_export_files, load_csv
+from stock_portfolio_tracker.zip_import import ZipImportError, extract_xtb_zip
 
 FIXTURES = Path(__file__).parent / "fixtures"
 USD_NAME = "USD_11111111_2006-01-01_2026-10-08.csv"

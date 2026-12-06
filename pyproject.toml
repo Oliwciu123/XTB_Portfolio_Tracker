@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "xtb-analyzer"
-version = "2.0.0"
-description = "Desktop ZIP importer and interactive XTB portfolio analysis"
+name = "stock-portfolio-tracker"
+version = "2.1.0"
+description = "Desktop ZIP importer, interactive stock portfolio analytics, PIT-38 tax engine & AI insights (currently configured for XTB exports)"
 license = "MIT"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,14 +30,14 @@ notebook = ["notebook>=7.0", "ipykernel>=6.25", "ipywidgets>=8.0", "matplotlib>=
 dev = ["pytest>=8.0", "ruff>=0.9", "playwright>=1.50", "pillow>=11.0", "windows-capture>=1.5; sys_platform == 'win32'"]
 
 [project.scripts]
-xtb-analyzer = "xtb_analyzer.__main__:main"
-xtb-analyzer-desktop = "xtb_analyzer.desktop:main"
+stock-portfolio-tracker = "stock_portfolio_tracker.__main__:main"
+stock-portfolio-tracker-desktop = "stock_portfolio_tracker.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-xtb_analyzer = ["assets/*", "assets/mathjax/*"]
+stock_portfolio_tracker = ["assets/*", "assets/mathjax/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

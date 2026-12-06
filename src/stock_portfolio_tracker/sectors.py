@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 import yfinance as yf
 
-from xtb_analyzer.prices import xtb_to_yahoo
+from stock_portfolio_tracker.prices import xtb_to_yahoo
 
 SECTOR_CACHE_FILE = Path("data/cache/sectors.json")
 

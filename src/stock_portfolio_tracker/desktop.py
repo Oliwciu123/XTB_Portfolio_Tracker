@@ -1,8 +1,8 @@
-"""Desktop window: choose an XTB history zip and show the HTML report.
+"""Desktop window: choose an account history ZIP (currently XTB) and show the interactive report.
 
 Windows (portable): build once with ``build_windows.bat``, then double-click
-``XTBPortfolioAnalyzer.exe`` in the copied folder.
-Development: ``python -m xtb_analyzer.desktop``.
+``StockPortfolioTracker.exe`` in the copied folder.
+Development: ``python -m stock_portfolio_tracker.desktop``.
 The report opens in the application window, not in a browser. Live quotes
 are always fetched.
 """
@@ -16,15 +16,15 @@ import threading
 import uuid
 from pathlib import Path
 
-from xtb_analyzer.paths import (
+from stock_portfolio_tracker.paths import (
     app_writable_root,
     asset_path,
     ensure_app_cwd,
     is_frozen,
     resource_root,
 )
-from xtb_analyzer.session import report_from_zip_path
-from xtb_analyzer.zip_import import ZipImportError
+from stock_portfolio_tracker.session import report_from_zip_path
+from stock_portfolio_tracker.zip_import import ZipImportError
 
 # Vibrant light fintech palette matching the interactive inner report UI
 BG = "#f4f7fc"
@@ -94,7 +94,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XTB Portfolio Tracker</title>
+<title>Stock Portfolio Tracker</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -297,7 +297,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
           <polyline points="15 7 21 7 21 13"/>
         </svg>
       </div>
-      <h1 class="upload-title">XTB Portfolio Tracker</h1>
+      <h1 class="upload-title">Stock Portfolio Tracker</h1>
       <p class="upload-subtitle">Import your account history as a ZIP file to generate a report.</p>
 
       <input id="file-input" type="file" accept=".zip" style="display:none">
@@ -310,7 +310,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
           </svg>
         </div>
         <div id="dropzone-heading" class="dropzone-heading">Drop your history ZIP here</div>
-        <div class="dropzone-hint">or click to select an xStation export archive</div>
+        <div class="dropzone-hint">or click to select an XTB export archive</div>
         <span class="dropzone-btn">Choose file</span>
       </div>
 
@@ -536,7 +536,7 @@ class _LiveReportBridge:
     def start_zip_base64(self, filename: str, b64_payload: str) -> dict[str, object]:
         import base64
 
-        from xtb_analyzer.session import report_from_zip_bytes
+        from stock_portfolio_tracker.session import report_from_zip_bytes
 
         self._build_state = "running"
         self._build_progress = 8
@@ -571,7 +571,7 @@ class _LiveReportBridge:
         return {"started": True, "filename": filename}
 
     def _load_cached_accounts(self) -> list:
-        from xtb_analyzer.parser import discover_export_files, load_accounts
+        from stock_portfolio_tracker.parser import discover_export_files, load_accounts
 
         data_dir = self._data_dir()
         csv_files = discover_export_files(data_dir)
@@ -587,7 +587,7 @@ class _LiveReportBridge:
         return self._cached_accounts
 
     def get_live_update(self, currency: str = "pln") -> dict[str, object] | None:
-        from xtb_analyzer.report import build_live_payload, collect_report_data
+        from stock_portfolio_tracker.report import build_live_payload, collect_report_data
 
         if not self._live_lock.acquire(blocking=False):
             return None
@@ -610,7 +610,7 @@ class _LiveReportBridge:
 
     def switch_currency(self, currency: str = "pln") -> dict[str, object]:
         """Rebuild report in the selected currency (PLN/USD/EUR) and reload inside the desktop window."""
-        from xtb_analyzer.report import collect_report_data, render_html_report
+        from stock_portfolio_tracker.report import collect_report_data, render_html_report
 
         currency = (currency or "pln").lower()
         if currency not in ("pln", "usd", "eur"):
@@ -637,9 +637,9 @@ class _LiveReportBridge:
                 return {"ok": False, "error": str(exc)}
 
     def get_custom_benchmark(self, ticker: str, currency: str = "pln") -> dict[str, object]:
-        from xtb_analyzer.flows import attach_deposits_to_nav
-        from xtb_analyzer.portfolio import build_nav_series
-        from xtb_analyzer.report import build_custom_benchmark_payload
+        from stock_portfolio_tracker.flows import attach_deposits_to_nav
+        from stock_portfolio_tracker.portfolio import build_nav_series
+        from stock_portfolio_tracker.report import build_custom_benchmark_payload
 
         with self._live_lock:
             try:
@@ -665,7 +665,7 @@ class _LiveReportBridge:
                 return {"error": str(exc)}
 
     def _ensure_report_data(self, currency: str = "pln"):
-        from xtb_analyzer.report import collect_report_data
+        from stock_portfolio_tracker.report import collect_report_data
 
         curr = (currency or self._currency or "pln").lower()
         if self._last_data is not None and self._last_data.currency == curr:
@@ -680,8 +680,8 @@ class _LiveReportBridge:
         return data
 
     def _current_ai_context(self, currency: str = "pln") -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import build_portfolio_ai_context
-        from xtb_analyzer.enrichment import fetch_earnings_revisions_radar
+        from stock_portfolio_tracker.ai_advisor import build_portfolio_ai_context
+        from stock_portfolio_tracker.enrichment import fetch_earnings_revisions_radar
 
         curr = (currency or self._currency or "pln").lower()
         data = self._ensure_report_data(curr)
@@ -698,7 +698,7 @@ class _LiveReportBridge:
         return build_portfolio_ai_context(data, radar=radar)
 
     def get_ai_status(self) -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import ai_config_status
+        from stock_portfolio_tracker.ai_advisor import ai_config_status
 
         return {"ok": True, "status": ai_config_status()}
 
@@ -708,7 +708,7 @@ class _LiveReportBridge:
         model: str = "",
         finnhub_api_key: str | None = None,
     ) -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import save_local_ai_config
+        from stock_portfolio_tracker.ai_advisor import save_local_ai_config
 
         try:
             status = save_local_ai_config(
@@ -721,7 +721,7 @@ class _LiveReportBridge:
             return {"ok": False, "error": str(exc)}
 
     def clear_ai_config(self) -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import clear_local_ai_config
+        from stock_portfolio_tracker.ai_advisor import clear_local_ai_config
 
         try:
             status = clear_local_ai_config()
@@ -730,7 +730,7 @@ class _LiveReportBridge:
             return {"ok": False, "error": str(exc)}
 
     def refresh_ai_radar(self, currency: str = "pln") -> dict[str, object]:
-        from xtb_analyzer.enrichment import (
+        from stock_portfolio_tracker.enrichment import (
             fetch_earnings_revisions_radar,
             summarize_radar_for_ai,
         )
@@ -758,7 +758,7 @@ class _LiveReportBridge:
     def generate_ai_analysis(
         self, model: str = "", language: str = "en", currency: str = "pln"
     ) -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import generate_portfolio_ai_analysis
+        from stock_portfolio_tracker.ai_advisor import generate_portfolio_ai_analysis
 
         with self._live_lock:
             try:
@@ -778,7 +778,7 @@ class _LiveReportBridge:
         currency: str = "pln",
         language: str = "en",
     ) -> dict[str, object]:
-        from xtb_analyzer.ai_advisor import ask_portfolio_ai_question
+        from stock_portfolio_tracker.ai_advisor import ask_portfolio_ai_question
 
         with self._live_lock:
             try:
@@ -835,7 +835,7 @@ def open_report_window(
     webview, gui = _prepare_webview()
     bridge = _LiveReportBridge(html_path)
     window = webview.create_window(
-        "XTB Portfolio Report",
+        "Stock Portfolio Tracker",
         url=html_path.resolve().as_uri(),
         width=width,
         height=height,
@@ -868,7 +868,7 @@ def open_desktop_app(
 
     bridge = _LiveReportBridge(None, currency=currency)
     window = webview.create_window(
-        "XTB Portfolio Tracker",
+        "Stock Portfolio Tracker",
         url=start_file.resolve().as_uri(),
         width=width,
         height=height,
@@ -898,7 +898,7 @@ class AnalyzerApp:
         if root is None:
             root = self._make_root()
         self.root = root
-        self.root.title("XTB Portfolio Tracker")
+        self.root.title("Stock Portfolio Tracker")
         self.root.configure(bg=BG)
         self.root.geometry("680x460")
         self.root.minsize(560, 410)
@@ -961,7 +961,7 @@ class AnalyzerApp:
 
         tk.Label(
             outer,
-            text="XTB Portfolio Tracker",
+            text="Stock Portfolio Tracker",
             bg=BG,
             fg=FG,
             font=("Segoe UI", 22, "bold"),
@@ -1059,7 +1059,7 @@ class AnalyzerApp:
         style = self._ttk.Style(self.root)
         style.theme_use("clam")
         style.configure(
-            "Xtb.Horizontal.TProgressbar",
+            "Tracker.Horizontal.TProgressbar",
             troughcolor=SURFACE,
             background=ACCENT,
             bordercolor=DROP_BORDER,
@@ -1070,7 +1070,7 @@ class AnalyzerApp:
         self._progress_frame = tk.Frame(outer, bg=BG)
         self.progress = self._ttk.Progressbar(
             self._progress_frame,
-            style="Xtb.Horizontal.TProgressbar",
+            style="Tracker.Horizontal.TProgressbar",
             mode="determinate",
             maximum=100,
         )
@@ -1186,7 +1186,7 @@ class AnalyzerApp:
         from tkinter import filedialog
 
         path = filedialog.askopenfilename(
-            title="XTB account history",
+            title="Broker account history (XTB ZIP)",
             filetypes=[("ZIP archive", "*.zip"), ("All files", "*.*")],
         )
         if path:
@@ -1311,7 +1311,7 @@ class AnalyzerApp:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="xtb_analyzer.desktop",
+        prog="stock_portfolio_tracker.desktop",
         description="Import an XTB history ZIP and view your portfolio report.",
     )
     parser.add_argument("--currency", default="pln", choices=["pln", "usd", "eur"])
@@ -1348,8 +1348,8 @@ def main(argv: list[str] | None = None) -> int:
 
             assert datetime.now(ZoneInfo("Europe/Warsaw")).tzname() in {"CET", "CEST"}
             if is_frozen():
-                from xtb_analyzer.market_data import MarketData
-                from xtb_analyzer.parser import discover_export_files, load_accounts
+                from stock_portfolio_tracker.market_data import MarketData
+                from stock_portfolio_tracker.parser import discover_export_files, load_accounts
 
                 sample_dir = resource_root() / "examples"
                 assert len(load_accounts(discover_export_files(sample_dir))) == 2
@@ -1373,8 +1373,8 @@ def main(argv: list[str] | None = None) -> int:
     ensure_app_cwd()
 
     if args.demo:
-        from xtb_analyzer.market_data import MarketData
-        from xtb_analyzer.report import generate_report
+        from stock_portfolio_tracker.market_data import MarketData
+        from stock_portfolio_tracker.report import generate_report
 
         sample_dir = resource_root() / "examples" if is_frozen() else Path("examples")
         report = generate_report(

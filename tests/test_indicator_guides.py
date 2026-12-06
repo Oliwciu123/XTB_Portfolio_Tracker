@@ -11,13 +11,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from xtb_analyzer import __version__
-from xtb_analyzer.definitions import METRIC_DEFINITIONS
-from xtb_analyzer.indicator_guides import build_indicator_guides
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.parser import discover_export_files, load_accounts
-from xtb_analyzer.report import collect_report_data, generate_report
-from xtb_analyzer.risk import TRADING_DAYS
+from stock_portfolio_tracker import __version__
+from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS
+from stock_portfolio_tracker.indicator_guides import build_indicator_guides
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.parser import discover_export_files, load_accounts
+from stock_portfolio_tracker.report import collect_report_data, generate_report
+from stock_portfolio_tracker.risk import TRADING_DAYS
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 ROOT = EXAMPLES.parent
@@ -74,14 +74,14 @@ def test_guides_reconcile_with_dashboard_cards(tmp_path: Path):
         assert len(active) <= 1
 
 
-def test_version_is_2_0_0():
-    assert __version__ == "2.0.0"
+def test_version_is_2_1_0():
+    assert __version__ == "2.1.0"
 
 
 def test_app_icon_has_required_sizes():
     import struct
 
-    blob = (ROOT / "src" / "xtb_analyzer" / "assets" / "app.ico").read_bytes()
+    blob = (ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.ico").read_bytes()
     reserved, kind, count = struct.unpack_from("<HHH", blob, 0)
     assert (reserved, kind) == (0, 1)
     sizes = set()
@@ -93,9 +93,9 @@ def test_app_icon_has_required_sizes():
         assert blob[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
         assert nbytes > 0
     assert sizes >= {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}
-    png = Image.open(ROOT / "src" / "xtb_analyzer" / "assets" / "app.png")
+    png = Image.open(ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.png")
     assert png.size == (1024, 1024)
-    icns = (ROOT / "src" / "xtb_analyzer" / "assets" / "app.icns").read_bytes()
+    icns = (ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.icns").read_bytes()
     assert icns.startswith(b"icns")
     for ostype in (b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"icp4", b"icp5"):
         assert ostype in icns

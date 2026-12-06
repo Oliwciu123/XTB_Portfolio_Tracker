@@ -8,4 +8,4 @@ Prices use distinct GBM parameters and a shared market factor. Deterministic dri
 
 `instruments.csv` records parameters, sectors and quote currencies. `benchmark_metadata.csv` identifies the fictional indices and their currencies. `demo.json` records an independent cash/share ledger and cash flows for reconciliation.
 
-Regenerate: `uv run python scripts/generate_demo_data.py --seed 42` (through today). Pin `--end-date YYYY-MM-DD` for byte-identical files. Run `uv run xtb-analyzer --demo --open`.
+Regenerate: `uv run python scripts/generate_demo_data.py --seed 42` (through today). Pin `--end-date YYYY-MM-DD` for byte-identical files. Run `uv run stock-portfolio-tracker --demo --open`.

@@ -18,11 +18,11 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from xtb_analyzer.enrichment import finnhub_config_status, summarize_radar_for_ai
-from xtb_analyzer.paths import app_writable_root, is_frozen
+from stock_portfolio_tracker.enrichment import finnhub_config_status, summarize_radar_for_ai
+from stock_portfolio_tracker.paths import app_writable_root, is_frozen
 
 if TYPE_CHECKING:
-    from xtb_analyzer.report import ReportData
+    from stock_portfolio_tracker.report import ReportData
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -31,22 +31,22 @@ AVAILABLE_GEMINI_MODELS: tuple[dict[str, str], ...] = (
     {
         "id": "gemini-4-hydrogen",
         "label": "Gemini 4 Hydrogen",
-        "badge": "Free tier · 20/day · Recommended",
+        "badge": "Recommended",
     },
     {
         "id": "gemini-3.8-flash",
         "label": "Gemini 3.8 Flash",
-        "badge": "Free tier · Fast",
+        "badge": "Fast",
     },
     {
         "id": "gemini-3.5-flash-lite",
         "label": "Gemini 3.5 Flash-Lite",
-        "badge": "Free tier · Ultra-light",
+        "badge": "Light",
     },
     {
         "id": "gemma-4-31b-it",
         "label": "Gemma 4 31B IT",
-        "badge": "Free tier · Open weights",
+        "badge": "Open weights",
     },
 )
 
@@ -122,7 +122,7 @@ def _dotenv_search_paths() -> list[Path]:
     candidates: list[Path] = [Path.cwd() / ".env", app_writable_root() / ".env"]
     if not is_frozen():
         try:
-            from xtb_analyzer.parser import find_project_root
+            from stock_portfolio_tracker.parser import find_project_root
 
             candidates.append(find_project_root() / ".env")
         except Exception:
@@ -450,7 +450,7 @@ def build_portfolio_ai_context(
     data: ReportData, radar: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Build a compact, anonymized JSON analytics snapshot from ``ReportData``."""
-    from xtb_analyzer.charts import BENCHMARK_META, prepare_return_comparison_data
+    from stock_portfolio_tracker.charts import BENCHMARK_META, prepare_return_comparison_data
 
     cur = data.currency.upper()
     cur_l = data.currency.lower()

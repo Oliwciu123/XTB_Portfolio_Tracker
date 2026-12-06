@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from xtb_analyzer.report import generate_report
-from xtb_analyzer.zip_import import extract_xtb_zip
+from stock_portfolio_tracker.report import generate_report
+from stock_portfolio_tracker.zip_import import extract_xtb_zip
 
 
 def report_from_zip_bytes(

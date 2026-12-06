@@ -6,11 +6,11 @@ from decimal import Decimal
 
 import pandas as pd
 
-from xtb_analyzer.benchmark import instrument_currency
-from xtb_analyzer.fx import convert_value, fetch_fx_rates
-from xtb_analyzer.models import Account, Position, Transaction
-from xtb_analyzer.positions import apply_transaction
-from xtb_analyzer.prices import fetch_prices, warsaw_today, xtb_to_yahoo
+from stock_portfolio_tracker.benchmark import instrument_currency
+from stock_portfolio_tracker.fx import convert_value, fetch_fx_rates
+from stock_portfolio_tracker.models import Account, Position, Transaction
+from stock_portfolio_tracker.positions import apply_transaction
+from stock_portfolio_tracker.prices import fetch_prices, warsaw_today, xtb_to_yahoo
 
 _KNOWN_QUOTE_CURRENCIES = {
     "US": "USD",

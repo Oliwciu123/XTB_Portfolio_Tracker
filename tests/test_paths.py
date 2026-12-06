@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from xtb_analyzer.paths import app_writable_root, asset_path, ensure_app_cwd, is_frozen
+from stock_portfolio_tracker.paths import app_writable_root, asset_path, ensure_app_cwd, is_frozen
 
 
 def test_not_frozen_in_normal_pytest():

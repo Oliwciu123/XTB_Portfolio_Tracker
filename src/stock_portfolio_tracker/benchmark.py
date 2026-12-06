@@ -5,10 +5,10 @@ from functools import lru_cache
 import pandas as pd
 import yfinance as yf
 
-from xtb_analyzer.flows import extract_deposits
-from xtb_analyzer.fx import convert_value, fetch_fx_rates
-from xtb_analyzer.models import Account
-from xtb_analyzer.prices import fetch_benchmarks
+from stock_portfolio_tracker.flows import extract_deposits
+from stock_portfolio_tracker.fx import convert_value, fetch_fx_rates
+from stock_portfolio_tracker.models import Account
+from stock_portfolio_tracker.prices import fetch_benchmarks
 
 
 @lru_cache(maxsize=256)

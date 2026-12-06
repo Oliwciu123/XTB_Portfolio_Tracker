@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from xtb_analyzer.benchmark import benchmark_in_currency, build_deposit_benchmark
-from xtb_analyzer.flows import build_cumulative_deposits, extract_deposits
-from xtb_analyzer.fx import convert_value
-from xtb_analyzer.models import Account, Transaction
-from xtb_analyzer.returns import CashFlow, compute_return_measures, xirr
-from xtb_analyzer.risk import _sortino, drawdown_from_returns
+from stock_portfolio_tracker.benchmark import benchmark_in_currency, build_deposit_benchmark
+from stock_portfolio_tracker.flows import build_cumulative_deposits, extract_deposits
+from stock_portfolio_tracker.fx import convert_value
+from stock_portfolio_tracker.models import Account, Transaction
+from stock_portfolio_tracker.returns import CashFlow, compute_return_measures, xirr
+from stock_portfolio_tracker.risk import _sortino, drawdown_from_returns
 
 
 def tx(code, currency, amount, kind, day="2026-10-20", comment="", symbol=None, shares=None):
@@ -147,7 +147,7 @@ def test_same_day_xirr_is_undefined():
 
 
 def test_actual_prices_and_split_reconstruction(monkeypatch, fx):
-    from xtb_analyzer.portfolio import build_nav_series
+    from stock_portfolio_tracker.portfolio import build_nav_series
 
     account = Account(
         "a",
@@ -167,7 +167,7 @@ def test_actual_prices_and_split_reconstruction(monkeypatch, fx):
     )
     prices = pd.DataFrame({"EX.US": [100, 50, 55]}, index=fx.index)
     prices.attrs["splits"] = {"EX.US": {"2026-10-21": 2}}
-    monkeypatch.setattr("xtb_analyzer.portfolio.fetch_prices", lambda *a, **kw: prices)
+    monkeypatch.setattr("stock_portfolio_tracker.portfolio.fetch_prices", lambda *a, **kw: prices)
     nav, _, positions = build_nav_series([account], fx=fx)
     assert nav.nav_usd.tolist() == pytest.approx([1000, 1020, 1120])
     assert positions.shares.iloc[0] == 15
@@ -176,7 +176,7 @@ def test_actual_prices_and_split_reconstruction(monkeypatch, fx):
 
 
 def test_spot_history_undoes_yahoo_split_adjustment():
-    from xtb_analyzer.prices import _extract_close
+    from stock_portfolio_tracker.prices import _extract_close
 
     frame = pd.DataFrame(
         {"Close": [50, 50, 55], "Stock Splits": [0, 2, 0]},
@@ -188,7 +188,7 @@ def test_spot_history_undoes_yahoo_split_adjustment():
 
 
 def test_comparison_uses_real_dates_and_same_endpoint():
-    from xtb_analyzer.charts import prepare_return_comparison_data
+    from stock_portfolio_tracker.charts import prepare_return_comparison_data
 
     dates = pd.date_range("2026-10-20", periods=3)
     nav = pd.DataFrame({"nav_pln": [990, 1010, 1100], "deposits_pln": [1000] * 3}, index=dates)
@@ -199,7 +199,11 @@ def test_comparison_uses_real_dates_and_same_endpoint():
 
 
 def test_full_report_and_live_charts_share_financial_snapshot(monkeypatch, fx, tmp_path):
-    from xtb_analyzer.report import build_live_payload, collect_report_data, render_html_report
+    from stock_portfolio_tracker.report import (
+        build_live_payload,
+        collect_report_data,
+        render_html_report,
+    )
 
     account = Account(
         "a",
@@ -216,19 +220,20 @@ def test_full_report_and_live_charts_share_financial_snapshot(monkeypatch, fx, t
         ],
     )
     prices = pd.DataFrame({"EX.US": [100, 100, 110]}, index=fx.index)
-    monkeypatch.setattr("xtb_analyzer.report.fetch_fx_rates", lambda **kw: fx)
-    monkeypatch.setattr("xtb_analyzer.benchmark.fetch_fx_rates", lambda **kw: fx)
-    monkeypatch.setattr("xtb_analyzer.portfolio.fetch_prices", lambda *a, **kw: prices)
-    monkeypatch.setattr("xtb_analyzer.report.instrument_currency", lambda ticker: "USD")
+    monkeypatch.setattr("stock_portfolio_tracker.report.fetch_fx_rates", lambda **kw: fx)
+    monkeypatch.setattr("stock_portfolio_tracker.benchmark.fetch_fx_rates", lambda **kw: fx)
+    monkeypatch.setattr("stock_portfolio_tracker.portfolio.fetch_prices", lambda *a, **kw: prices)
+    monkeypatch.setattr("stock_portfolio_tracker.report.instrument_currency", lambda ticker: "USD")
     monkeypatch.setattr(
-        "xtb_analyzer.report.enrich_positions_with_sectors", lambda p: p.assign(sector="Technology")
+        "stock_portfolio_tracker.report.enrich_positions_with_sectors",
+        lambda p: p.assign(sector="Technology"),
     )
     monkeypatch.setattr(
-        "xtb_analyzer.report.fetch_benchmarks",
+        "stock_portfolio_tracker.report.fetch_benchmarks",
         lambda tickers, **kw: {t: pd.Series([100] * 3, index=fx.index) for t in tickers},
     )
     monkeypatch.setattr(
-        "xtb_analyzer.report.fetch_earnings_revisions_radar",
+        "stock_portfolio_tracker.report.fetch_earnings_revisions_radar",
         lambda *a, **kw: {
             "mode": "live",
             "finnhub_configured": False,
@@ -263,7 +268,7 @@ def test_full_report_and_live_charts_share_financial_snapshot(monkeypatch, fx, t
 
 
 def test_split_metadata_survives_cache_round_trip(tmp_path):
-    from xtb_analyzer.prices import _load_cached_series
+    from stock_portfolio_tracker.prices import _load_cached_series
 
     price = pd.Series([100, 50], index=pd.date_range("2026-01-01", periods=2))
     price.attrs["splits"] = {"2026-01-02": 2}
@@ -273,7 +278,7 @@ def test_split_metadata_survives_cache_round_trip(tmp_path):
 
 
 def test_internal_fx_transfers_move_capital_basis(fx):
-    from xtb_analyzer.attribution import compute_fx_attribution
+    from stock_portfolio_tracker.attribution import compute_fx_attribution
 
     comment = "Currency conversion, PLN to USD, Exchange rate:0.25"
     pln = Account(
@@ -303,17 +308,19 @@ def test_internal_fx_transfers_move_capital_basis(fx):
 
 
 def test_cash_only_portfolio_can_be_valued(monkeypatch, fx):
-    from xtb_analyzer.portfolio import build_nav_series
+    from stock_portfolio_tracker.portfolio import build_nav_series
 
     account = Account("a", "PLN", transactions=[tx("a", "PLN", 1000, "transfer_in")])
-    monkeypatch.setattr("xtb_analyzer.portfolio.fetch_prices", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(
+        "stock_portfolio_tracker.portfolio.fetch_prices", lambda *a, **kw: pd.DataFrame()
+    )
     nav, _, positions = build_nav_series([account], fx=fx)
     assert nav.nav_pln.tolist() == [1000] * 3
     assert positions.empty
 
 
 def test_missing_batched_ticker_is_not_replaced_by_another_stock():
-    from xtb_analyzer.prices import _extract_close
+    from stock_portfolio_tracker.prices import _extract_close
 
     data = pd.DataFrame({("Close", "AAPL"): [100]}, index=[pd.Timestamp("2026-01-01")])
     assert _extract_close(data, "MSFT").empty

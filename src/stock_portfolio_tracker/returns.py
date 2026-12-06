@@ -18,9 +18,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from xtb_analyzer.flows import extract_deposits
-from xtb_analyzer.fx import convert_value, fetch_fx_rates
-from xtb_analyzer.models import Account
+from stock_portfolio_tracker.flows import extract_deposits
+from stock_portfolio_tracker.fx import convert_value, fetch_fx_rates
+from stock_portfolio_tracker.models import Account
 
 DAYS_IN_YEAR = 365.25
 

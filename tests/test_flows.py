@@ -1,8 +1,12 @@
 from decimal import Decimal
 from pathlib import Path
 
-from xtb_analyzer.flows import CONVERSION_FEE_RATE, analyze_conversion_losses, extract_deposits
-from xtb_analyzer.parser import load_accounts
+from stock_portfolio_tracker.flows import (
+    CONVERSION_FEE_RATE,
+    analyze_conversion_losses,
+    extract_deposits,
+)
+from stock_portfolio_tracker.parser import load_accounts
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

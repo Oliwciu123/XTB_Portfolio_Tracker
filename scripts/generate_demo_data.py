@@ -431,7 +431,7 @@ def generate(output_dir: str | Path, seed: int = 42, end_date: str | date | None
         "identifies the fictional indices and their currencies. `demo.json` records an independent "
         "cash/share ledger and cash flows for reconciliation.\n\n"
         "Regenerate: `uv run python scripts/generate_demo_data.py --seed 42` (through today). "
-        "Pin `--end-date YYYY-MM-DD` for byte-identical files. Run `uv run xtb-analyzer --demo --open`.\n"
+        "Pin `--end-date YYYY-MM-DD` for byte-identical files. Run `uv run stock-portfolio-tracker --demo --open`.\n"
     )
     (folder / "README.md").write_bytes(readme.encode("utf-8"))
     return manifest

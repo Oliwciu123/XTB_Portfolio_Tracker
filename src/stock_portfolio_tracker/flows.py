@@ -6,13 +6,13 @@ from decimal import Decimal
 
 import pandas as pd
 
-from xtb_analyzer.comment_parser import (
+from stock_portfolio_tracker.comment_parser import (
     TRANSFER_RE,
     parse_exchange_rate,
 )
-from xtb_analyzer.fx import convert_value, fetch_fx_rates
-from xtb_analyzer.models import Account
-from xtb_analyzer.prices import warsaw_today
+from stock_portfolio_tracker.fx import convert_value, fetch_fx_rates
+from stock_portfolio_tracker.models import Account
+from stock_portfolio_tracker.prices import warsaw_today
 
 CONVERSION_FEE_RATE = Decimal("0.005")
 MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

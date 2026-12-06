@@ -7,9 +7,9 @@ import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.subplots import make_subplots
 
-from xtb_analyzer.attribution import FxAttribution
-from xtb_analyzer.returns import ReturnMeasures
-from xtb_analyzer.risk import monthly_returns
+from stock_portfolio_tracker.attribution import FxAttribution
+from stock_portfolio_tracker.returns import ReturnMeasures
+from stock_portfolio_tracker.risk import monthly_returns
 
 CHART_COLORS = {
     "nav": "#059669",
@@ -1161,7 +1161,7 @@ def plot_monthly_deposits(
     by_calendar_month: bool = False,
 ) -> go.Figure:
     """Interactive monthly bar histogram of inbound deposited capital."""
-    from xtb_analyzer.flows import aggregate_deposits_monthly
+    from stock_portfolio_tracker.flows import aggregate_deposits_monthly
 
     curr_label = _currency_label(currency)
     agg = aggregate_deposits_monthly(deposit_ops, years=years, by_calendar_month=by_calendar_month)

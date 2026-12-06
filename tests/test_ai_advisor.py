@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from xtb_analyzer import ai_advisor, enrichment
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.parser import discover_export_files, load_accounts
-from xtb_analyzer.report import collect_report_data
+from stock_portfolio_tracker import ai_advisor, enrichment
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.parser import discover_export_files, load_accounts
+from stock_portfolio_tracker.report import collect_report_data
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

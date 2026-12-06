@@ -26,7 +26,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
-uv run xtb-analyzer --demo
+uv run stock-portfolio-tracker --demo
 uv run playwright install chromium
 uv run python scripts/make_screenshots.py
 ```
@@ -44,7 +44,7 @@ HTTP(S) requests are blocked. The overview shows KPIs and NAV above the fold;
 three section captures replace the old full-page image. Every PNG is below 1 MB.
 
 On Windows, `uv run --extra desktop python scripts/make_screenshots.py --native`
-launches the actual start screen and `xtb_analyzer.desktop --demo`, waits for the
+launches the actual start screen and `stock_portfolio_tracker.desktop --demo`, waits for the
 WebView DOM/Plotly readiness signal, and captures their verified process HWNDs
 with Windows Graphics Capture. Both native client areas are 1600x1000, without
 browser chrome. No desktop-region fallback is allowed. These images were visually

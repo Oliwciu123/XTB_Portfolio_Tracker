@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from xtb_analyzer.models import Account, Position, Transaction
+from stock_portfolio_tracker.models import Account, Position, Transaction
 
 
 def _position_key(account_id: str, symbol: str) -> tuple[str, str]:

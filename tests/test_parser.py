@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from xtb_analyzer.flows import extract_deposits
-from xtb_analyzer.parser import (
+from stock_portfolio_tracker.flows import extract_deposits
+from stock_portfolio_tracker.parser import (
     discover_export_files,
     load_csv,
     parse_decimal,
@@ -272,7 +272,7 @@ def test_discover_skips_closed_positions(tmp_path: Path):
 
 
 def test_find_project_root_from_notebooks_cwd(tmp_path: Path, monkeypatch):
-    from xtb_analyzer.parser import default_data_dir, find_project_root
+    from stock_portfolio_tracker.parser import default_data_dir, find_project_root
 
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
     (tmp_path / "data").mkdir()
@@ -284,7 +284,7 @@ def test_find_project_root_from_notebooks_cwd(tmp_path: Path, monkeypatch):
 
 
 def test_find_project_root_from_repo_cwd(tmp_path: Path, monkeypatch):
-    from xtb_analyzer.parser import default_data_dir, find_project_root
+    from stock_portfolio_tracker.parser import default_data_dir, find_project_root
 
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
     (tmp_path / "data").mkdir()
@@ -294,7 +294,7 @@ def test_find_project_root_from_repo_cwd(tmp_path: Path, monkeypatch):
 
 
 def test_describe_export_discovery_lists_directory(tmp_path: Path):
-    from xtb_analyzer.parser import describe_export_discovery
+    from stock_portfolio_tracker.parser import describe_export_discovery
 
     (tmp_path / "notes.txt").write_text("x", encoding="utf-8")
     text = describe_export_discovery(tmp_path)
@@ -330,7 +330,7 @@ def test_discover_returns_both_usd_and_euro(tmp_path: Path):
 
 
 def test_cash_operations_status_reports_openpyxl_hint(tmp_path: Path, monkeypatch):
-    from xtb_analyzer import parser as parser_mod
+    from stock_portfolio_tracker import parser as parser_mod
 
     path = tmp_path / "XTB_USD_cs.xlsx"
     path.write_bytes(b"PK\x03\x04fake")

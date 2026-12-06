@@ -18,10 +18,10 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from xtb_analyzer.comment_parser import TRANSFER_RE, parse_exchange_rate
-from xtb_analyzer.flows import extract_deposits
-from xtb_analyzer.fx import fetch_fx_rates
-from xtb_analyzer.models import Account
+from stock_portfolio_tracker.comment_parser import TRANSFER_RE, parse_exchange_rate
+from stock_portfolio_tracker.flows import extract_deposits
+from stock_portfolio_tracker.fx import fetch_fx_rates
+from stock_portfolio_tracker.models import Account
 
 _FX_COLUMN = {"USD": "USDPLN", "EUR": "EURPLN"}
 

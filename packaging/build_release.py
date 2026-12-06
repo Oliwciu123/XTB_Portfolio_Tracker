@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _build_macos_icns() -> None:
     """Create build/app.icns from app.png on macOS if sips and iconutil are available."""
-    png = ROOT / "src" / "xtb_analyzer" / "assets" / "app.png"
+    png = ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.png"
     if not png.is_file():
         return
     iconset = ROOT / "build" / "app.iconset"
@@ -54,7 +54,7 @@ def _build_macos_icns() -> None:
             )
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns)], check=True)
     except Exception:
-        committed = ROOT / "src" / "xtb_analyzer" / "assets" / "app.icns"
+        committed = ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.icns"
         if committed.is_file():
             icns.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(committed, icns)
@@ -69,20 +69,20 @@ def _write_sha256(archive: Path) -> None:
 
 
 def _package_windows() -> Path:
-    app = ROOT / "dist" / "XTBPortfolioAnalyzer"
+    app = ROOT / "dist" / "StockPortfolioTracker"
     shutil.copy2(ROOT / "docs" / "USER_GUIDE.md", app / "START.md")
     shutil.copy2(ROOT / "LICENSE", app / "LICENSE")
-    ico = ROOT / "src" / "xtb_analyzer" / "assets" / "app.ico"
+    ico = ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.ico"
     if ico.is_file():
         shutil.copy2(ico, app / "app.ico")
-    archive = ROOT / "dist" / "XTBPortfolioAnalyzer-Windows.zip"
+    archive = ROOT / "dist" / "StockPortfolioTracker-Windows.zip"
     archive.unlink(missing_ok=True)
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for path in sorted(app.rglob("*")):
             if path.is_file():
                 relative = path.relative_to(app)
                 if relative.parts[0] == "_internal" or relative.as_posix() in (
-                    "XTBPortfolioAnalyzer.exe",
+                    "StockPortfolioTracker.exe",
                     "START.md",
                     "LICENSE",
                     "app.ico",
@@ -93,22 +93,22 @@ def _package_windows() -> Path:
 
 
 def _package_macos() -> Path:
-    app_bundle = ROOT / "dist" / "XTBPortfolioAnalyzer.app"
+    app_bundle = ROOT / "dist" / "StockPortfolioTracker.app"
     if not app_bundle.is_dir():
         raise RuntimeError(f"Expected macOS app bundle at {app_bundle}")
 
     stage_root = ROOT / "build" / "macos_stage"
     if stage_root.exists():
         shutil.rmtree(stage_root)
-    stage_dir = stage_root / "XTBPortfolioAnalyzer"
+    stage_dir = stage_root / "StockPortfolioTracker"
     stage_dir.mkdir(parents=True, exist_ok=True)
 
     # Copy strictly the .app bundle and documentation files, preserving framework symlinks.
-    shutil.copytree(app_bundle, stage_dir / "XTBPortfolioAnalyzer.app", symlinks=True)
+    shutil.copytree(app_bundle, stage_dir / "StockPortfolioTracker.app", symlinks=True)
     shutil.copy2(ROOT / "docs" / "USER_GUIDE.md", stage_dir / "START.md")
     shutil.copy2(ROOT / "LICENSE", stage_dir / "LICENSE")
 
-    archive = ROOT / "dist" / "XTBPortfolioAnalyzer-macOS.zip"
+    archive = ROOT / "dist" / "StockPortfolioTracker-macOS.zip"
     archive.unlink(missing_ok=True)
     subprocess.run(
         [
@@ -141,7 +141,7 @@ def main() -> None:
             "PyInstaller",
             "--noconfirm",
             "--clean",
-            str(ROOT / "packaging" / "xtb_portfolio_analyzer.spec"),
+            str(ROOT / "packaging" / "stock_portfolio_tracker.spec"),
         ],
         cwd=ROOT,
         check=True,

@@ -4,8 +4,8 @@ from decimal import Decimal
 import pandas as pd
 import pytest
 
-from xtb_analyzer.attribution import compute_fx_attribution
-from xtb_analyzer.models import Account, Transaction
+from stock_portfolio_tracker.attribution import compute_fx_attribution
+from stock_portfolio_tracker.models import Account, Transaction
 
 
 def _usd_account_with_deposit() -> Account:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from xtb_analyzer import enrichment
+from stock_portfolio_tracker import enrichment
 
 
 def _sample_positions() -> pd.DataFrame:

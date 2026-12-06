@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from xtb_analyzer.desktop import main
-from xtb_analyzer.paths import ensure_app_cwd
+from stock_portfolio_tracker.desktop import main
+from stock_portfolio_tracker.paths import ensure_app_cwd
 
 if __name__ == "__main__":
     ensure_app_cwd()

@@ -13,10 +13,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.parser import discover_export_files, load_accounts
-from xtb_analyzer.report import collect_report_data, generate_report
-from xtb_analyzer.returns import build_external_cash_flows
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.parser import discover_export_files, load_accounts
+from stock_portfolio_tracker.report import collect_report_data, generate_report
+from stock_portfolio_tracker.returns import build_external_cash_flows
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

@@ -5,12 +5,12 @@ from decimal import Decimal
 
 import pandas as pd
 
-from xtb_analyzer.comment_parser import (
+from stock_portfolio_tracker.comment_parser import (
     is_transfer_in,
     parse_exchange_rate,
     transfer_target_currency,
 )
-from xtb_analyzer.models import Account, Transaction
+from stock_portfolio_tracker.models import Account, Transaction
 
 
 @dataclass

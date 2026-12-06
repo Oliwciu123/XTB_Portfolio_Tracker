@@ -1,7 +1,7 @@
 # Contributor instructions
 
-This is one Python CLI/library and desktop product, **XTB Portfolio Tracker**.
-It parses XTB exports and writes interactive HTML. There is no server or database.
+This is one Python CLI/library and desktop product, **Stock Portfolio Tracker**.
+It parses broker exports (currently configured for XTB) and writes interactive HTML. There is no server or database.
 
 - Work on `main` for this repository; do not delete other branches without approval.
 - Keep application text, documentation, comments and new commit messages in English.
@@ -18,7 +18,7 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
-uv run xtb-analyzer --demo
+uv run stock-portfolio-tracker --demo
 ```
 
 The offline demo uses synthetic market data and needs no network after setup.
@@ -30,7 +30,7 @@ Plotly.js is embedded in generated HTML.
 ```sh
 uv run playwright install chromium
 uv run python scripts/make_screenshots.py
-uv run --extra desktop xtb-analyzer-desktop --demo
+uv run --extra desktop stock-portfolio-tracker-desktop --demo
 uv run --extra desktop python scripts/make_screenshots.py --native
 ```
 

@@ -1,4 +1,4 @@
-"""CLI: python -m xtb_analyzer [--data-dir data] [--output-dir output] [--currency pln]"""
+"""CLI: python -m stock_portfolio_tracker [--data-dir data] [--output-dir output] [--currency pln]"""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import argparse
 import sys
 import webbrowser
 
-from xtb_analyzer.report import generate_report
+from stock_portfolio_tracker.report import generate_report
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="xtb_analyzer",
-        description="Generate an interactive HTML portfolio report from XTB exports (XLSX/CSV).",
+        prog="stock-portfolio-tracker",
+        description="Generate an interactive stock portfolio report from broker exports (currently XTB XLSX/CSV).",
     )
     parser.add_argument(
         "--data-dir",
@@ -46,11 +46,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Include an AI portfolio review using your local GOOGLE_API_KEY (default: gemini-4-hydrogen).",
     )
-    parser.epilog = "Desktop app (ZIP import): python -m xtb_analyzer.desktop"
+    parser.epilog = "Desktop app (ZIP import): python -m stock_portfolio_tracker.desktop"
     args = parser.parse_args(argv)
 
     try:
-        from xtb_analyzer.market_data import MarketData
+        from stock_portfolio_tracker.market_data import MarketData
 
         data_dir = "examples" if args.demo and args.data_dir == "data" else args.data_dir
         path = generate_report(

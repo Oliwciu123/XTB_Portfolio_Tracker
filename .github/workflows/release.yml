@@ -24,10 +24,10 @@ jobs:
       - name: Verify packaged Windows executable
         shell: pwsh
         run: |
-          $verifyDir = Join-Path $env:RUNNER_TEMP "xtb-win-verify"
-          Expand-Archive -Path "dist/XTBPortfolioAnalyzer-Windows.zip" -DestinationPath $verifyDir -Force
+          $verifyDir = Join-Path $env:RUNNER_TEMP "spt-win-verify"
+          Expand-Archive -Path "dist/StockPortfolioTracker-Windows.zip" -DestinationPath $verifyDir -Force
           $checkJson = Join-Path $verifyDir "check.json"
-          $exePath = Join-Path $verifyDir "XTBPortfolioAnalyzer\XTBPortfolioAnalyzer.exe"
+          $exePath = Join-Path $verifyDir "StockPortfolioTracker\StockPortfolioTracker.exe"
           $proc = Start-Process -FilePath $exePath -ArgumentList @("--check-install", $checkJson) -Wait -PassThru
           if (Test-Path $checkJson) { Get-Content $checkJson }
           if ($proc.ExitCode -ne 0) { throw "Windows packaged executable check failed with exit code $($proc.ExitCode)" }
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-archive
-          path: dist/XTBPortfolioAnalyzer-Windows.zip
+          path: dist/StockPortfolioTracker-Windows.zip
           if-no-files-found: error
 
   build-macos:
@@ -53,15 +53,15 @@ jobs:
         run: uv run --locked --extra desktop --extra build python packaging/build_release.py
       - name: Verify packaged macOS app bundle
         run: |
-          VERIFY_DIR="${RUNNER_TEMP}/xtb-macos-verify"
+          VERIFY_DIR="${RUNNER_TEMP}/spt-macos-verify"
           mkdir -p "$VERIFY_DIR"
-          ditto -x -k "dist/XTBPortfolioAnalyzer-macOS.zip" "$VERIFY_DIR"
-          "$VERIFY_DIR/XTBPortfolioAnalyzer/XTBPortfolioAnalyzer.app/Contents/MacOS/XTBPortfolioAnalyzer" --check-install "$VERIFY_DIR/check.json"
+          ditto -x -k "dist/StockPortfolioTracker-macOS.zip" "$VERIFY_DIR"
+          "$VERIFY_DIR/StockPortfolioTracker/StockPortfolioTracker.app/Contents/MacOS/StockPortfolioTracker" --check-install "$VERIFY_DIR/check.json"
           cat "$VERIFY_DIR/check.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-archive
-          path: dist/XTBPortfolioAnalyzer-macOS.zip
+          path: dist/StockPortfolioTracker-macOS.zip
           if-no-files-found: error
 
   publish-release:
@@ -77,16 +77,16 @@ jobs:
       - name: Verify release notes and archives
         run: |
           test -f "docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md"
-          test -f "release-assets/XTBPortfolioAnalyzer-Windows.zip"
-          test -f "release-assets/XTBPortfolioAnalyzer-macOS.zip"
+          test -f "release-assets/StockPortfolioTracker-Windows.zip"
+          test -f "release-assets/StockPortfolioTracker-macOS.zip"
           ls -lh release-assets/
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          name: XTB Portfolio Tracker ${{ github.ref_name }}
+          name: Stock Portfolio Tracker ${{ github.ref_name }}
           body_path: docs/RELEASE_NOTES_${{ github.ref_name }}.md
           files: |
-            release-assets/XTBPortfolioAnalyzer-Windows.zip
-            release-assets/XTBPortfolioAnalyzer-macOS.zip
+            release-assets/StockPortfolioTracker-Windows.zip
+            release-assets/StockPortfolioTracker-macOS.zip
           fail_on_unmatched_files: true
           make_latest: true

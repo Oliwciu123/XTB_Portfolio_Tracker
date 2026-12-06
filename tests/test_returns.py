@@ -3,7 +3,7 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
-from xtb_analyzer.returns import CashFlow, twr_daily_returns, xirr
+from stock_portfolio_tracker.returns import CashFlow, twr_daily_returns, xirr
 
 
 def test_xirr_single_year_gain():
@@ -84,9 +84,11 @@ def test_twr_starts_at_first_deposit():
 
 
 def test_legacy_metrics_roi_preserves_profit_after_full_withdrawal(monkeypatch):
-    from xtb_analyzer.metrics import compute_metrics
+    from stock_portfolio_tracker.metrics import compute_metrics
 
-    monkeypatch.setattr("xtb_analyzer.metrics._benchmark_stats", lambda *a: (None, None, None))
+    monkeypatch.setattr(
+        "stock_portfolio_tracker.metrics._benchmark_stats", lambda *a: (None, None, None)
+    )
     nav = pd.DataFrame(
         {
             "nav_pln": [1000, 1100, 0],

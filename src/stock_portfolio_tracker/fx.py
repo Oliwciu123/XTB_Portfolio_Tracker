@@ -6,7 +6,7 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from xtb_analyzer.prices import warsaw_today
+from stock_portfolio_tracker.prices import warsaw_today
 
 CACHE_DIR = Path("data/cache/fx")
 
@@ -47,7 +47,7 @@ def _yahoo_fx_series(pair: str, start: str, end: str | None = None) -> pd.Series
 def _apply_live_fx(frame: pd.DataFrame) -> pd.DataFrame:
     if frame.empty:
         return frame
-    from xtb_analyzer.prices import _fetch_live_prices
+    from stock_portfolio_tracker.prices import _fetch_live_prices
 
     live = _fetch_live_prices(["USDPLN=X", "EURPLN=X", "EURUSD=X"])
     if not live:

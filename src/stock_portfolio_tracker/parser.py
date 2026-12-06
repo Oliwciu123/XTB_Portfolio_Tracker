@@ -23,8 +23,8 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from xtb_analyzer.comment_parser import parse_trade_comment, transfer_target_currency
-from xtb_analyzer.models import Account, Transaction, TransactionType
+from stock_portfolio_tracker.comment_parser import parse_trade_comment, transfer_target_currency
+from stock_portfolio_tracker.models import Account, Transaction, TransactionType
 
 HISTORY_MARKER = "CASH OPERATION HISTORY"
 CASH_OPS_MARKER = "cash operations"
@@ -749,7 +749,7 @@ def find_project_root(start: Path | None = None) -> Path:
     for base in (start, *start.parents):
         if (base / "pyproject.toml").is_file():
             return base
-        if (base / "src" / "xtb_analyzer").is_dir():
+        if (base / "src" / "stock_portfolio_tracker").is_dir():
             return base
     if start.name.lower() == "notebooks":
         return start.parent

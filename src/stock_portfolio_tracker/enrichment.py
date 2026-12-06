@@ -27,8 +27,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from xtb_analyzer.paths import app_writable_root, is_frozen
-from xtb_analyzer.prices import xtb_to_yahoo
+from stock_portfolio_tracker.paths import app_writable_root, is_frozen
+from stock_portfolio_tracker.prices import xtb_to_yahoo
 
 FINNHUB_BASE = "https://finnhub.io/api/v1"
 RADAR_CACHE_TTL_SECONDS = 60 * 60 * 12  # 12 hours
@@ -70,7 +70,7 @@ def _dotenv_paths() -> list[Path]:
     paths = [Path.cwd() / ".env", app_writable_root() / ".env"]
     if not is_frozen():
         try:
-            from xtb_analyzer.parser import find_project_root
+            from stock_portfolio_tracker.parser import find_project_root
 
             paths.append(find_project_root() / ".env")
         except Exception:

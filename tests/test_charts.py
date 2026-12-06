@@ -1,6 +1,9 @@
 import pandas as pd
 
-from xtb_analyzer.charts import build_return_comparison_figure, prepare_return_comparison_data
+from stock_portfolio_tracker.charts import (
+    build_return_comparison_figure,
+    prepare_return_comparison_data,
+)
 
 
 def _sample_nav() -> pd.DataFrame:
@@ -54,8 +57,8 @@ def test_prepare_return_comparison_data():
 
 
 def test_sox_benchmark_configured():
-    from xtb_analyzer.benchmark import BENCHMARK_TICKERS
-    from xtb_analyzer.charts import BENCHMARK_META
+    from stock_portfolio_tracker.benchmark import BENCHMARK_TICKERS
+    from stock_portfolio_tracker.charts import BENCHMARK_META
 
     assert BENCHMARK_TICKERS.get("sox") == "^SOX"
     assert "sox" in BENCHMARK_META
@@ -63,8 +66,8 @@ def test_sox_benchmark_configured():
 
 
 def test_plot_company_pnl_sorted_largest_profit_to_largest_loss():
-    from xtb_analyzer.charts import plot_company_pnl
-    from xtb_analyzer.metrics import format_company_pnl_table
+    from stock_portfolio_tracker.charts import plot_company_pnl
+    from stock_portfolio_tracker.metrics import format_company_pnl_table
 
     company_pnl = pd.DataFrame(
         [
@@ -114,8 +117,8 @@ def test_plot_company_pnl_sorted_largest_profit_to_largest_loss():
 
 
 def test_chart_titles_centered_and_risk_has_alpha_beta():
-    from xtb_analyzer.report import _risk_cards_html
-    from xtb_analyzer.risk import BenchmarkRelation, RiskStats
+    from stock_portfolio_tracker.report import _risk_cards_html
+    from stock_portfolio_tracker.risk import BenchmarkRelation, RiskStats
 
     nav = _sample_nav()
     fig = build_return_comparison_figure(nav, _sample_benchmarks(nav), "pln")

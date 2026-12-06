@@ -20,8 +20,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
-from xtb_analyzer import __version__
-from xtb_analyzer.ai_advisor import (
+from stock_portfolio_tracker import __version__
+from stock_portfolio_tracker.ai_advisor import (
     ADVISOR_SYSTEM_PROMPT,
     AVAILABLE_GEMINI_MODELS,
     DEFAULT_GEMINI_MODEL,
@@ -31,16 +31,16 @@ from xtb_analyzer.ai_advisor import (
     build_holdings_structure_data,
     build_portfolio_ai_context,
 )
-from xtb_analyzer.attribution import FxAttribution, compute_fx_attribution
-from xtb_analyzer.benchmark import (
+from stock_portfolio_tracker.attribution import FxAttribution, compute_fx_attribution
+from stock_portfolio_tracker.benchmark import (
     BENCHMARK_TICKERS,
     benchmark_in_currency,
     build_benchmark_suite,
     build_deposit_benchmark,
     instrument_currency,
 )
-from xtb_analyzer.cash import income_by_currency
-from xtb_analyzer.charts import (
+from stock_portfolio_tracker.cash import income_by_currency
+from stock_portfolio_tracker.charts import (
     BENCHMARK_META,
     MONTH_LABELS,
     PLOTLY_SHOW_CONFIG,
@@ -52,28 +52,32 @@ from xtb_analyzer.charts import (
     plot_nav_with_deposits,
     prepare_return_comparison_data,
 )
-from xtb_analyzer.definitions import METRIC_DEFINITIONS, definitions_json_map
-from xtb_analyzer.enrichment import build_demo_radar, fetch_earnings_revisions_radar
-from xtb_analyzer.flows import (
+from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS, definitions_json_map
+from stock_portfolio_tracker.enrichment import build_demo_radar, fetch_earnings_revisions_radar
+from stock_portfolio_tracker.flows import (
     analyze_conversion_losses,
     attach_deposits_to_nav,
     conversion_summary,
     extract_deposit_operations,
     top_deposit_months,
 )
-from xtb_analyzer.fx import fetch_fx_rates
-from xtb_analyzer.indicator_guides import build_indicator_guides
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.metrics import company_pnl_summary, format_company_pnl_table
-from xtb_analyzer.models import Account
-from xtb_analyzer.parser import discover_export_files, load_accounts
-from xtb_analyzer.paths import asset_path
-from xtb_analyzer.portfolio import build_nav_series
-from xtb_analyzer.prices import fetch_benchmarks, xtb_to_yahoo
-from xtb_analyzer.returns import ReturnMeasures, compute_return_measures, twr_daily_returns
-from xtb_analyzer.risk import RiskStats, compute_risk_stats
-from xtb_analyzer.sectors import enrich_positions_with_sectors, sector_allocation
-from xtb_analyzer.tax import Pit38Report, compute_pit38_report, compute_trade_stats
+from stock_portfolio_tracker.fx import fetch_fx_rates
+from stock_portfolio_tracker.indicator_guides import build_indicator_guides
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.metrics import company_pnl_summary, format_company_pnl_table
+from stock_portfolio_tracker.models import Account
+from stock_portfolio_tracker.parser import discover_export_files, load_accounts
+from stock_portfolio_tracker.paths import asset_path
+from stock_portfolio_tracker.portfolio import build_nav_series
+from stock_portfolio_tracker.prices import fetch_benchmarks, xtb_to_yahoo
+from stock_portfolio_tracker.returns import (
+    ReturnMeasures,
+    compute_return_measures,
+    twr_daily_returns,
+)
+from stock_portfolio_tracker.risk import RiskStats, compute_risk_stats
+from stock_portfolio_tracker.sectors import enrich_positions_with_sectors, sector_allocation
+from stock_portfolio_tracker.tax import Pit38Report, compute_pit38_report, compute_trade_stats
 
 
 @lru_cache(maxsize=1)
@@ -529,7 +533,7 @@ def _kpi_section(data: ReportData) -> str:
         _stat_card(
             "Portfolio NAV",
             f"{_fmt_num(measures.final_value)} {currency}",
-            "current account valuation",
+            "",
             big=True,
             metric_key="nav",
             extra_cls="kpi-hero kpi-nav",
@@ -537,7 +541,7 @@ def _kpi_section(data: ReportData) -> str:
         _stat_card(
             "Profit / loss",
             f"{_fmt_num(measures.gain)} {currency}",
-            "NAV + withdrawals − contributions",
+            "",
             _tone(measures.gain),
             big=True,
             metric_key="profit_loss",
@@ -546,7 +550,7 @@ def _kpi_section(data: ReportData) -> str:
         _stat_card(
             "ROI",
             _fmt_pct(measures.roi),
-            "profit divided by gross contributions",
+            "",
             _tone(measures.roi),
             big=True,
             metric_key="roi",
@@ -594,7 +598,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     drawdown_period = (
         f"{risk.max_drawdown_start} → {risk.max_drawdown_end}"
         if risk.max_drawdown_start and risk.max_drawdown_end
-        else "based on TWR"
+        else ""
     )
     primary_bench = next(
         (b for b in risk.benchmarks if b.beta is not None or b.alpha_annual is not None),
@@ -616,21 +620,21 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     sharpe_card = _stat_card(
         "Sharpe ratio",
         _fmt_num(risk.sharpe),
-        "return relative to volatility",
+        "",
         metric_key="sharpe",
         extra_cls="risk-key",
     )
     vol_card = _stat_card(
         "Annualized volatility",
         _fmt_pct(risk.volatility_annual, sign=False),
-        "standard deviation of daily returns",
+        "",
         metric_key="volatility",
         extra_cls="risk-key",
     )
     alpha_card = _stat_card(
         "Annualized alpha",
         _fmt_pct(alpha_val),
-        f"relative to {bench_name}",
+        f"vs {bench_name}",
         _tone(alpha_val),
         metric_key="alpha",
     )
@@ -640,25 +644,25 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         _stat_card(
             "Sortino ratio",
             _fmt_num(risk.sortino),
-            "return relative to downside risk",
+            "",
             metric_key="sortino",
         ),
         _stat_card(
             "Beta",
             _fmt_num(beta_val),
-            f"sensitivity relative to {bench_name}",
+            f"vs {bench_name}",
             metric_key="beta",
         ),
         _stat_card(
             "Calmar ratio",
             _fmt_num(risk.calmar),
-            "annualized TWR vs max drawdown",
+            "",
             metric_key="calmar",
         ),
         _stat_card(
             "Daily VaR (95%)",
             _fmt_pct(risk.var_95_daily),
-            "5th percentile daily TWR",
+            "",
             _tone(risk.var_95_daily),
             metric_key="var_95",
         ),
@@ -673,7 +677,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
             _stat_card(
                 "Win rate",
                 _fmt_pct(float(win_rate), sign=False) if win_rate is not None else "—",
-                f"{win_cnt}/{closed_cnt} closed FIFO lots",
+                f"{win_cnt}/{closed_cnt} closed lots",
                 "pos" if win_rate is not None and float(win_rate) >= 0.5 else "neutral",
                 metric_key="win_rate",
                 extra_cls="risk-key",
@@ -684,7 +688,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
             _stat_card(
                 "Profit factor",
                 _fmt_num(float(profit_factor)) if profit_factor is not None else "—",
-                "gross closed profit / loss",
+                "",
                 "pos" if profit_factor is not None and float(profit_factor) >= 1.0 else "neg",
                 metric_key="profit_factor",
             )
@@ -694,7 +698,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
             _stat_card(
                 "Annualized alpha",
                 _fmt_pct(alpha_val),
-                f"relative to {bench_name}",
+                f"vs {bench_name}",
                 _tone(alpha_val),
                 metric_key="alpha",
                 extra_cls="risk-key",
@@ -718,8 +722,8 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         + "</div>"
         + "<details class='details-drawer' id='risk-details-drawer'>"
         + "<summary class='details-drawer-summary'>"
-        + "<span class='drawer-title'>Detailed risk &amp; trade statistics</span>"
-        + f"<span class='drawer-meta'><span class='drawer-count'>{len(detail_cards)} metrics</span>"
+        + "<span class='drawer-title'>More risk metrics</span>"
+        + f"<span class='drawer-meta'><span class='drawer-count'>{len(detail_cards)}</span>"
         + "<span class='drawer-chevron' aria-hidden='true'>▾</span></span>"
         + "</summary>"
         + "<div class='details-drawer-body'><div class='stat-grid risk-secondary'>"
@@ -735,17 +739,17 @@ def _conversion_summary_section(stats: dict[str, float], losses: pd.DataFrame) -
 
     cards = [
         _stat_card(
-            "Estimated FX conversion cost (0.5%)",
+            "Est. FX fee (0.5%)",
             f"{_fmt_num(total_loss)} PLN",
-            f"assumed fee · conversions: {ops_count}",
+            f"{ops_count} conversions",
             "neg" if total_loss > 0 else "neutral",
             big=True,
             metric_key="fx_conversion_cost",
         ),
         _stat_card(
-            "Total converted capital",
+            "Converted capital",
             f"{_fmt_num(total_converted)} PLN",
-            "total PLN conversion volume",
+            "",
             "neutral",
             big=True,
         ),
@@ -762,7 +766,7 @@ def _attribution_section(attribution: FxAttribution) -> str:
         _stat_card(
             "Investment gain",
             f"{_fmt_num(attribution.investment_gain_pln)} PLN",
-            f"{_fmt_pct(inv_share, 0, sign=False)} of total gain" if inv_share is not None else "",
+            f"{_fmt_pct(inv_share, 0, sign=False)} share" if inv_share is not None else "",
             _tone(attribution.investment_gain_pln),
             big=True,
             metric_key="investment_gain",
@@ -770,17 +774,10 @@ def _attribution_section(attribution: FxAttribution) -> str:
         _stat_card(
             "FX gain",
             f"{_fmt_num(attribution.fx_gain_pln)} PLN",
-            f"{_fmt_pct(fx_share, 0, sign=False)} of total gain" if fx_share is not None else "",
+            f"{_fmt_pct(fx_share, 0, sign=False)} share" if fx_share is not None else "",
             _tone(attribution.fx_gain_pln),
             big=True,
             metric_key="fx_gain",
-        ),
-        _stat_card(
-            "Total gain",
-            f"{_fmt_num(total)} PLN",
-            "investment + FX",
-            _tone(total),
-            big=True,
         ),
     ]
     grid = "<div class='stat-grid attribution'>" + "".join(cards) + "</div>"
@@ -964,27 +961,27 @@ def _deposits_section_html(data: ReportData) -> str:
     return (
         "<section id='deposits' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='deposits-overview'>"
-        "<h2>Deposit analytics &amp; monthly cash contributions</h2>"
+        "<h2>Deposits</h2>"
         f"{kpis}"
         "<div class='interactive-toolbar deposits-toolbar'>"
         "<div class='toolbar-row'>"
-        "<span class='toolbar-label'>Years (combine any):</span>"
+        "<span class='toolbar-label'>Years:</span>"
         "<div class='filter-group' id='dep-year-group'>"
-        "<button type='button' class='filter-btn active' data-dep-year='all'>All years (Total)</button>"
+        "<button type='button' class='filter-btn active' data-dep-year='all'>All</button>"
         f"{year_btns}"
         "</div>"
         "<div class='filter-group dep-mode-group'>"
-        "<button type='button' class='filter-btn active' data-dep-grouping='timeline'>Monthly timeline (YYYY-MM)</button>"
-        "<button type='button' class='filter-btn' data-dep-grouping='calendar'>Calendar months (Jan–Dec sum)</button>"
+        "<button type='button' class='filter-btn active' data-dep-grouping='timeline'>Timeline</button>"
+        "<button type='button' class='filter-btn' data-dep-grouping='calendar'>By month</button>"
         "</div>"
         "</div>"
         "<div class='toolbar-row'>"
-        "<span class='toolbar-label'>Inspect month:</span>"
+        "<span class='toolbar-label'>Month:</span>"
         "<div class='filter-group' id='dep-month-group'>"
-        "<button type='button' class='filter-btn active' data-dep-month='all'>All months</button>"
+        "<button type='button' class='filter-btn active' data-dep-month='all'>All</button>"
         f"{month_btns}"
         "</div>"
-        "<button type='button' class='filter-btn dep-reset-btn' id='dep-reset-filters'>Reset filters</button>"
+        "<button type='button' class='filter-btn dep-reset-btn' id='dep-reset-filters'>Reset</button>"
         "</div>"
         "<div class='dep-scope-banner' id='dep-scope-banner' role='status' aria-live='polite'>"
         f"Scope: <b>All years</b> · <b>All months</b> — {ops_count} deposits totaling <b>{_fmt_num(total_amt)} {curr}</b>"
@@ -1032,14 +1029,14 @@ def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) 
     tot_tax_rnd = int(summary_dict.get("total_tax_due_rounded_pln", 0) or 0)
 
     net_sign = "+" if net > 0 else ""
-    net_label = "Dochód (Taxable profit)" if net >= 0 else "Strata (Tax loss — 0 PLN tax)"
+    net_label = "Dochód" if net >= 0 else "Strata (0 PLN tax)"
 
     hero_row = (
         "<div class='pit38-hero-grid'>"
         + _stat_card(
             f"Total PIT-38 tax payable ({scope_label})",
             f"{_fmt_num(tot_tax)} PLN",
-            f"statutory full-PLN: {tot_tax_rnd:,} PLN · Section C + Dividend top-up",
+            f"rounded: {tot_tax_rnd:,} PLN",
             "neg" if tot_tax > 0 else "pos",
             big=True,
             metric_key="pit38_total_tax",
@@ -1049,26 +1046,26 @@ def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) 
     )
 
     sec_c_row = (
-        "<h3 class='pit38-subhead'>PIT-38 Section C — Capital gains on equity sales (FIFO, Art. 30b)</h3>"
+        "<h3 class='pit38-subhead'>Section C — Equity sales (FIFO, Art. 30b)</h3>"
         "<div class='stat-grid pit38-grid'>"
         + _stat_card(
-            "Section C revenue (Przychód)",
+            "Revenue (Przychód)",
             f"{_fmt_num(rev)} PLN",
-            f"{lots_cnt} matched FIFO lot slices · D−1 NBP",
+            f"{lots_cnt} FIFO lots · D−1 NBP",
             "neutral",
             big=True,
             metric_key="pit38_revenue",
         )
         + _stat_card(
-            "Deductible costs (Koszty)",
+            "Costs (Koszty)",
             f"{_fmt_num(costs)} PLN",
-            f"FIFO acquisition + commissions ({_fmt_num(comms)} PLN)",
+            f"commissions: {_fmt_num(comms)} PLN",
             "neutral",
             big=True,
             metric_key="pit38_costs",
         )
         + _stat_card(
-            "Profit / loss (Dochód / Strata)",
+            "Profit / loss",
             f"{net_sign}{_fmt_num(net)} PLN",
             net_label,
             _tone(net),
@@ -1076,9 +1073,9 @@ def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) 
             metric_key="pit38_income",
         )
         + _stat_card(
-            "Section C 19% tax due",
+            "19% tax due",
             f"{_fmt_num(sec_c_tax)} PLN",
-            f"tax base: {sec_c_base_rnd:,} PLN → {sec_c_tax_rnd:,} PLN rounded",
+            f"base {sec_c_base_rnd:,} → {sec_c_tax_rnd:,} PLN",
             "neg" if sec_c_tax > 0 else "pos",
             big=True,
         )
@@ -1086,34 +1083,34 @@ def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) 
     )
 
     div_row = (
-        "<h3 class='pit38-subhead'>Dividends &amp; foreign withholding tax (Podatek u źródła, Art. 30a)</h3>"
+        "<h3 class='pit38-subhead'>Dividends &amp; foreign WHT (Art. 30a)</h3>"
         "<div class='stat-grid pit38-grid'>"
         + _stat_card(
-            "Gross dividends (Przychód)",
+            "Gross dividends",
             f"{_fmt_num(div_gross)} PLN",
-            f"{div_cnt} dividend payments at D−1 NBP",
+            f"{div_cnt} payouts · D−1 NBP",
             "neutral",
             big=True,
         )
         + _stat_card(
-            "Polish 19% flat tax",
+            "Polish 19% tax",
             f"{_fmt_num(div_pl19)} PLN",
-            "19% statutory dividend tax before credit",
+            "",
             "neutral",
             big=True,
         )
         + _stat_card(
-            "Foreign WHT credit (Odliczenie)",
+            "Foreign WHT credit",
             f"{_fmt_num(div_wht_cred)} PLN",
-            f"paid abroad: {_fmt_num(div_wht_paid)} PLN (capped at 19%)",
+            f"paid abroad: {_fmt_num(div_wht_paid)} PLN",
             "pos" if div_wht_cred > 0 else "neutral",
             big=True,
             metric_key="pit38_wht_credit",
         )
         + _stat_card(
-            "Dividend tax to pay (Do dopłaty)",
+            "Dividend tax due",
             f"{_fmt_num(div_due)} PLN",
-            f"statutory rounded: {div_due_rnd:,} PLN · net Polish surcharge",
+            f"rounded: {div_due_rnd:,} PLN",
             "neg" if div_due > 0 else "pos",
             big=True,
         )
@@ -1143,7 +1140,7 @@ def _pit38_section_html(data: ReportData) -> str:
         )
     all_active = " active" if default_yr is None else ""
     year_btns.append(
-        f"<button type='button' class='filter-btn{all_active}' data-pit-year='all'>All years</button>"
+        f"<button type='button' class='filter-btn{all_active}' data-pit-year='all'>All</button>"
     )
 
     cards_html = _pit38_cards_for_summary(init_sum, init_label)
@@ -1151,18 +1148,18 @@ def _pit38_section_html(data: ReportData) -> str:
     return (
         "<section id='pit38' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='pit38-summary-panel'>"
-        "<h2>Polish PIT-38 tax estimate</h2>"
+        "<h2>PIT-38 estimate</h2>"
         "<div class='interactive-toolbar pit38-toolbar'>"
         "<div class='filter-group' id='pit38-year-group'>"
-        "<span class='toolbar-label'>Tax year:</span>"
+        "<span class='toolbar-label'>Year:</span>"
         f"{''.join(year_btns)}"
         "</div>"
         "<div class='custom-bench-form'>"
-        "<button type='button' id='export-pit38-csv' class='filter-btn'>Download PIT-38 CSV</button>"
+        "<button type='button' id='export-pit38-csv' class='filter-btn'>Export CSV</button>"
         "</div>"
         "</div>"
         f"<div id='pit38-cards-wrap'>{cards_html}</div>"
-        "<p class='pit38-disclaimer'>Verify the estimate against your PIT-8C before filing.</p>"
+        "<p class='pit38-disclaimer'>Verify against your broker PIT-8C before filing.</p>"
         "</div>"
         "</section>"
     )
@@ -1183,22 +1180,13 @@ _ALLOC_PALETTE = (
 
 
 def _holdings_structure_html(struct: dict[str, object]) -> str:
-    """Render portfolio composition with both percentages and exact currency amounts."""
+    """Render concise portfolio allocation with exact currency amounts and % weights."""
     cur = str(struct.get("currency") or "PLN")
-    total_nav = float(struct.get("total_nav") or 0.0)
     invested_val = float(struct.get("invested_value") or 0.0)
     invested_pct = float(struct.get("invested_pct") or 0.0)
     cash_val = float(struct.get("cash_value") or 0.0)
     cash_pct = float(struct.get("cash_pct") or 0.0)
     open_cnt = int(struct.get("open_positions_count") or 0)
-    closed_cnt = int(struct.get("closed_positions_count") or 0)
-    top1_sym = str(struct.get("top1_symbol") or "—")
-    top1_w = float(struct.get("top1_weight_pct") or 0.0)
-    top3_amt = float(struct.get("top3_amount") or 0.0)
-    top3_w = float(struct.get("top3_weight_pct") or 0.0)
-    hhi = float(struct.get("hhi") or 0.0)
-    eff_n = float(struct.get("effective_positions") or 0.0)
-    conc_lbl = str(struct.get("concentration_label") or "Portfolio")
     holdings = list(struct.get("holdings") or [])
     sectors = list(struct.get("sectors") or [])
     regions = list(struct.get("regions") or [])
@@ -1208,30 +1196,18 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
         + _stat_card(
             "Invested equities",
             f"{_fmt_num(invested_val, 2)} {cur}",
-            f"{invested_pct:.1f}% of NAV · {open_cnt} open ({closed_cnt} closed)",
+            f"{invested_pct:.1f}% of portfolio · {open_cnt} open",
             "neutral",
+            big=True,
             extra_cls="holdings-kpi-indigo",
         )
         + _stat_card(
             "Cash reserve",
             f"{_fmt_num(cash_val, 2)} {cur}",
-            f"{cash_pct:.1f}% of NAV · Total NAV {_fmt_num(total_nav, 2)} {cur}",
+            f"{cash_pct:.1f}% of portfolio",
             "neutral",
+            big=True,
             extra_cls="holdings-kpi-emerald",
-        )
-        + _stat_card(
-            "Top-3 concentration",
-            f"{top3_w:.1f}%",
-            f"{_fmt_num(top3_amt, 2)} {cur} · Largest: {top1_sym} ({top1_w:.1f}%)",
-            "neutral",
-            extra_cls="holdings-kpi-amber",
-        )
-        + _stat_card(
-            "Diversification",
-            f"{eff_n:.1f} eff. holdings",
-            f"HHI {hhi:.0f} · {conc_lbl}",
-            "neutral",
-            extra_cls="holdings-kpi-violet",
         )
         + "</div>"
     )
@@ -1242,13 +1218,8 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
         for idx, h in enumerate(holdings):
             color = _ALLOC_PALETTE[idx % len(_ALLOC_PALETTE)]
             sym = html_lib.escape(str(h.get("symbol") or ""))
-            sec = html_lib.escape(str(h.get("sector") or "Unknown"))
-            pos_cur = html_lib.escape(str(h.get("currency") or cur))
             mv = float(h.get("market_value") or 0.0)
             w_eq = float(h.get("weight_of_equities_pct") or 0.0)
-            w_nav = float(h.get("weight_of_nav_pct") or 0.0)
-            unr = float(h.get("unrealized_pnl_pct") or 0.0)
-            unr_cls = "is-pos" if unr > 0.05 else ("is-neg" if unr < -0.05 else "is-flat")
             bar_pct = min(100.0, max(3.0, w_eq / max_w * 100.0))
             holding_rows.append(
                 "<div class='alloc-row'>"
@@ -1256,13 +1227,10 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
                 "<div class='alloc-row-left'>"
                 f"<span class='alloc-dot' style='background:{color};'></span>"
                 f"<strong class='alloc-sym'>{sym}</strong>"
-                f"<span class='alloc-meta-pill'>{sec}</span>"
-                f"<span class='alloc-ccy-pill'>{pos_cur}</span>"
                 "</div>"
                 "<div class='alloc-row-right'>"
                 f"<span class='alloc-amount'>{_fmt_num(mv, 2)} {cur}</span>"
-                f"<span class='alloc-pct'>{w_eq:.1f}% eq · {w_nav:.1f}% NAV</span>"
-                f"<span class='alloc-pnl-pill {unr_cls}'>{unr:+.1f}%</span>"
+                f"<span class='alloc-pct'>{w_eq:.1f}%</span>"
                 "</div>"
                 "</div>"
                 "<div class='alloc-bar-track'>"
@@ -1272,7 +1240,7 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
             )
         holdings_list_html = "".join(holding_rows)
     else:
-        holdings_list_html = "<p class='muted'>No open equity holdings at this date.</p>"
+        holdings_list_html = "<p class='muted'>No open equity holdings.</p>"
 
     def _group_rows(items: list[dict[str, object]], offset: int = 0) -> str:
         if not items:
@@ -1284,7 +1252,6 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
             name = html_lib.escape(str(it.get("name") or "Unknown"))
             amt = float(it.get("amount") or 0.0)
             pct_eq = float(it.get("pct_equities") or 0.0)
-            pct_nav = float(it.get("pct_nav") or 0.0)
             bar_w = min(100.0, max(3.0, pct_eq / max_p * 100.0))
             out.append(
                 "<div class='alloc-row alloc-row-compact'>"
@@ -1295,7 +1262,7 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
                 "</div>"
                 "<div class='alloc-row-right'>"
                 f"<span class='alloc-amount'>{_fmt_num(amt, 2)} {cur}</span>"
-                f"<span class='alloc-pct'>{pct_eq:.1f}% eq · {pct_nav:.1f}% NAV</span>"
+                f"<span class='alloc-pct'>{pct_eq:.1f}%</span>"
                 "</div>"
                 "</div>"
                 "<div class='alloc-bar-track'>"
@@ -1305,44 +1272,28 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
             )
         return "".join(out)
 
-    capital_split_html = (
-        "<div class='alloc-capital-split'>"
-        "<div class='alloc-split-labels'>"
-        f"<span><span class='alloc-dot' style='background:#4f46e5;'></span>Equities: <strong>{_fmt_num(invested_val, 2)} {cur}</strong> ({invested_pct:.1f}%)</span>"
-        f"<span><span class='alloc-dot' style='background:#059669;'></span>Cash: <strong>{_fmt_num(cash_val, 2)} {cur}</strong> ({cash_pct:.1f}%)</span>"
-        "</div>"
-        "<div class='alloc-stacked-bar'>"
-        f"<div style='width:{max(0.0, min(100.0, invested_pct)):.1f}%;background:linear-gradient(90deg,#4f46e5,#6366f1);'></div>"
-        f"<div style='width:{max(0.0, min(100.0, cash_pct)):.1f}%;background:linear-gradient(90deg,#059669,#10b981);'></div>"
-        "</div>"
-        "</div>"
-    )
-
     return (
         kpi_html
         + "<div class='holdings-alloc-grid'>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Open holdings breakdown</h3>"
-        + f"<span class='alloc-card-tag'>{open_cnt} active · {cur} &amp; %</span>"
+        + "<h3>Open holdings</h3>"
+        + f"<span class='alloc-card-tag'>{open_cnt} open</span>"
         + "</div>"
         + f"<div class='alloc-list'>{holdings_list_html}</div>"
         + "</div>"
         + "<div class='alloc-side-stack'>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Sector exposure</h3>"
-        + f"<span class='alloc-card-tag'>{len(sectors)} sectors · {cur} &amp; %</span>"
+        + "<h3>Sectors</h3>"
         + "</div>"
         + f"<div class='alloc-list'>{_group_rows(sectors, offset=0)}</div>"
         + "</div>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Geographic regions &amp; liquidity</h3>"
-        + f"<span class='alloc-card-tag'>{cur} &amp; %</span>"
+        + "<h3>Regions</h3>"
         + "</div>"
         + f"<div class='alloc-list'>{_group_rows(regions, offset=3)}</div>"
-        + capital_split_html
         + "</div>"
         + "</div>"
         + "</div>"
@@ -1353,18 +1304,12 @@ def _holdings_radar_panel_html() -> str:
     return (
         "<div class='panel-block ai-radar-panel' id='holdings-radar-panel'>"
         "<div class='radar-header'>"
-        "<div>"
-        "<div class='ai-eyebrow-row'>"
-        "<span class='radar-badge'>Market Enrichment</span>"
+        "<div class='radar-title-row'>"
+        "<h2>Earnings &amp; Revisions Radar</h2>"
         "<div id='radar-source-pills' class='radar-source-pills'></div>"
         "</div>"
-        "<h2>Earnings &amp; Revisions Radar</h2>"
-        "<p class='ai-subtitle'>Analyst price targets, 30-day EPS forecast revisions, 90-day EPS trend, "
-        "upcoming earnings dates, recent surprises, analyst actions, and latest headlines for your active holdings — "
-        "also fed live into Portfolio AI Insights.</p>"
-        "</div>"
         "<div class='radar-actions'>"
-        "<button type='button' id='radar-refresh-btn' class='filter-btn radar-refresh-btn'>Refresh live radar</button>"
+        "<button type='button' id='radar-refresh-btn' class='filter-btn radar-refresh-btn'>Refresh</button>"
         "</div>"
         "</div>"
         "<div id='radar-status-note' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
@@ -1397,16 +1342,16 @@ def _ai_section_html(
 
     if data.is_demo:
         status_cls = "is-demo"
-        status_label = "Offline Demo Preview · BYOK ready"
+        status_label = "Demo · BYOK ready"
     elif configured and fh_configured:
         status_cls = "is-ready"
-        status_label = f"Gemini ({_source_nice(source)}) + Finnhub Connected"
+        status_label = "Gemini + Finnhub"
     elif configured:
         status_cls = "is-ready"
-        status_label = f"Gemini Connected ({_source_nice(source)}) · Yahoo Radar"
+        status_label = f"Gemini ({_source_nice(source)})"
     else:
         status_cls = "is-setup"
-        status_label = "API Key Needed (Bring Your Own Free Key)"
+        status_label = "Add API Key"
 
     google_chip = (
         f"<span class='ai-key-state is-on' id='ai-google-status'>Connected ({html_lib.escape(_source_nice(source))})</span>"
@@ -1416,12 +1361,12 @@ def _ai_section_html(
     finnhub_chip = (
         f"<span class='ai-key-state is-on' id='ai-finnhub-status'>Connected ({html_lib.escape(_source_nice(fh_source))})</span>"
         if fh_configured
-        else "<span class='ai-key-state is-opt' id='ai-finnhub-status'>Optional · Yahoo works free</span>"
+        else "<span class='ai-key-state is-opt' id='ai-finnhub-status'>Optional</span>"
     )
 
     model_options = "".join(
         f"<option value='{html_lib.escape(m['id'])}' {'selected' if m['id'] == current_model else ''}>"
-        f"{html_lib.escape(m['label'])} ({html_lib.escape(m['badge'])})</option>"
+        f"{html_lib.escape(m['label'])} · {html_lib.escape(m['badge'])}</option>"
         for m in models
     )
 
@@ -1433,53 +1378,47 @@ def _ai_section_html(
         "<div class='ai-eyebrow-row'>"
         "<span class='ai-badge-spark'>Portfolio AI Insights</span>"
         f"<span class='ai-status-pill {status_cls}' id='ai-key-status-pill'>{html_lib.escape(status_label)}</span>"
-        "<span class='ai-quota-pill' id='ai-quota-pill' title='Tracks today&#39;s session requests locally to help stay within free-tier RPM/RPD limits'>Hydrogen free tier: 0 / 20 today</span>"
         "</div>"
-        "<h2>AI Financial Advisor Chat</h2>"
-        "<p class='ai-subtitle'>Candid portfolio strategist powered by Google Gemini API (BYOK) with live "
-        "Yahoo Finance &amp; Finnhub context — highlights strengths, risks, and concrete adjustments worth considering.</p>"
         "</div>"
         "<div class='ai-controls-bar'>"
-        "<label class='ai-select-wrap'>"
-        "<span class='ai-field-label'>Model</span>"
-        f"<select id='ai-model-select' class='preset-select ai-select'>{model_options}</select>"
+        "<label class='ai-ctrl-frame is-model'>"
+        "<span class='ai-ctrl-tag'>Model</span>"
+        f"<select id='ai-model-select' class='ai-ctrl-select'>{model_options}</select>"
         "</label>"
-        "<label class='ai-select-wrap'>"
-        "<span class='ai-field-label'>Language</span>"
-        "<select id='ai-lang-select' class='preset-select ai-select'>"
+        "<label class='ai-ctrl-frame is-lang'>"
+        "<span class='ai-ctrl-tag'>Language</span>"
+        "<select id='ai-lang-select' class='ai-ctrl-select'>"
         "<option value='en' selected>English</option>"
         "<option value='pl'>Polski</option>"
         "</select>"
         "</label>"
         "<div class='ai-btn-group'>"
-        "<button type='button' id='ai-chat-clear-btn' class='filter-btn'>New chat</button>"
-        "<button type='button' id='ai-settings-toggle' class='filter-btn ai-settings-btn' aria-expanded='false'>API Keys</button>"
+        "<button type='button' id='ai-chat-clear-btn' class='ai-ctrl-btn is-new'>New chat</button>"
+        "<button type='button' id='ai-settings-toggle' class='ai-ctrl-btn is-keys' aria-expanded='false'>API Keys</button>"
         "</div>"
         "</div>"
         "</div>"
         "<div id='ai-settings-drawer' class='ai-settings-drawer' hidden>"
         "<div class='ai-settings-head'>"
-        "<strong>Bring Your Own Keys (BYOK) — Private &amp; GitHub-Safe</strong>"
-        "<p>No shared keys are bundled with this app. Keys are stored strictly on your computer "
-        "(or loaded from a gitignored <code>.env</code> file using <code>GOOGLE_API_KEY</code> and optional "
-        "<code>FINNHUB_API_KEY</code> / <code>api_key_finnhub</code>). Get free keys at "
-        "<b>aistudio.google.com/apikey</b> and <b>finnhub.io</b>.</p>"
+        "<strong>Bring Your Own Keys (BYOK)</strong>"
+        "<p>Stored strictly on your computer (never bundled or committed). Free keys: "
+        "<b>aistudio.google.com/apikey</b> &amp; <b>finnhub.io</b>.</p>"
         "</div>"
         "<div class='ai-keys-grid'>"
         "<div class='ai-key-field'>"
-        f"<div class='ai-key-label-row'><label for='ai-api-key-input'>Google AI Studio key (required for AI chat)</label>{google_chip}</div>"
+        f"<div class='ai-key-label-row'><label for='ai-api-key-input'>Google AI Studio</label>{google_chip}</div>"
         "<input type='password' id='ai-api-key-input' class='search-input ai-key-input' "
-        "autocomplete='off' spellcheck='false' placeholder='Paste Google AI Studio key (AQ... or AIza...) — leave blank to keep current'>"
+        "autocomplete='off' spellcheck='false' placeholder='Paste Google AI Studio key...'>"
         "</div>"
         "<div class='ai-key-field'>"
-        f"<div class='ai-key-label-row'><label for='ai-finnhub-key-input'>Finnhub key (optional — news &amp; US earnings surprises)</label>{finnhub_chip}</div>"
+        f"<div class='ai-key-label-row'><label for='ai-finnhub-key-input'>Finnhub (optional)</label>{finnhub_chip}</div>"
         "<input type='password' id='ai-finnhub-key-input' class='search-input ai-key-input' "
-        "autocomplete='off' spellcheck='false' placeholder='Paste Finnhub API key (optional) — Yahoo Finance targets &amp; EPS work free'>"
+        "autocomplete='off' spellcheck='false' placeholder='Paste Finnhub key (optional)...'>"
         "</div>"
         "</div>"
         "<div class='ai-settings-actions'>"
-        "<button type='button' id='ai-save-key-btn' class='bench-add-btn'>Save Keys</button>"
-        "<button type='button' id='ai-clear-key-btn' class='filter-btn'>Clear Saved Keys</button>"
+        "<button type='button' id='ai-save-key-btn' class='bench-add-btn'>Save</button>"
+        "<button type='button' id='ai-clear-key-btn' class='filter-btn'>Clear</button>"
         "</div>"
         "<div id='ai-settings-feedback' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
         "</div>"
@@ -1487,10 +1426,10 @@ def _ai_section_html(
         "<div id='ai-chat-thread' class='ai-chat-thread' aria-live='polite'></div>"
         "<form id='ai-chat-form' class='ai-chat-composer'>"
         "<input type='text' id='ai-chat-input' class='search-input ai-chat-input' "
-        "placeholder='Ask your portfolio advisor anything in English or Polish...'>"
+        "placeholder='Ask about your portfolio...'>"
         "<button type='submit' id='ai-chat-send-btn' class='ai-primary-btn ai-send-btn'>Send</button>"
         "</form>"
-        "<p class='pit38-disclaimer'>AI commentary is automated informational analysis grounded in your portfolio metrics and market radar — not licensed personal investment or tax advice. Free-tier API models enforce RPM/TPM limits (20 requests/day on Gemini 4 Hydrogen).</p>"
+        "<p class='pit38-disclaimer'>Informational AI analysis only — not licensed investment or tax advice.</p>"
         "</div>"
         "</section>"
     )
@@ -1545,7 +1484,7 @@ def _metric_popover_html(generated: str, data_notice: str) -> str:
         "<div class='metric-popover-header'>"
         "<div>"
         "<div class='metric-popover-eyebrow'>Report metadata</div>"
-        f"<h4 id='about-popover-title' class='metric-popover-title'>XTB Portfolio Tracker v{__version__}</h4>"
+        f"<h4 id='about-popover-title' class='metric-popover-title'>Stock Portfolio Tracker v{__version__}</h4>"
         "</div>"
         "<button type='button' id='about-popover-close' class='metric-popover-close' "
         "aria-label='Close about dialog'>×</button>"
@@ -1761,13 +1700,12 @@ body {
 .stat-grid.risk-primary .stat:nth-child(4) { border-top: 3px solid #059669; }
 .stat-grid.attribution {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
   margin: 0 0 16px;
 }
 .stat-grid.attribution .stat:nth-child(1) { border-top: 3px solid #0284c7; }
 .stat-grid.attribution .stat:nth-child(2) { border-top: 3px solid #d97706; }
-.stat-grid.attribution .stat:nth-child(3) { border-top: 3px solid #7c3aed; }
 .stat-grid.risk-primary .stat-label-row,
 .stat-grid.risk-secondary .stat-label-row,
 .stat-grid.pit38-grid .stat-label-row,
@@ -1977,23 +1915,27 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .holdings-panel-head h2 { margin: 0; }
 .holdings-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
   margin: 0 0 16px;
 }
 .holdings-kpi-grid .stat {
   max-width: none;
   min-width: 0;
   width: 100%;
-  padding: 15px 18px;
+  padding: 16px 20px;
 }
-.holdings-kpi-indigo { border-top: 3px solid #4f46e5; }
-.holdings-kpi-emerald { border-top: 3px solid #059669; }
-.holdings-kpi-amber { border-top: 3px solid #d97706; }
-.holdings-kpi-violet { border-top: 3px solid #7c3aed; }
+.holdings-kpi-indigo {
+  border-top: 3px solid #4f46e5;
+  background: linear-gradient(155deg, #eef2ff 0%, #ffffff 65%);
+}
+.holdings-kpi-emerald {
+  border-top: 3px solid #059669;
+  background: linear-gradient(155deg, #ecfdf5 0%, #ffffff 65%);
+}
 .holdings-alloc-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -2100,19 +2042,15 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   color: #0f172a;
 }
 .alloc-pct {
-  font-size: 11.8px;
-  font-weight: 600;
-  color: #64748b;
-}
-.alloc-pnl-pill {
-  font-size: 11px;
-  font-weight: 750;
-  padding: 1px 7px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4338ca;
+  background: #eef2ff;
+  padding: 1px 8px;
   border-radius: 999px;
+  min-width: 48px;
+  text-align: center;
 }
-.alloc-pnl-pill.is-pos { background: #d1fae5; color: #047857; }
-.alloc-pnl-pill.is-neg { background: #ffe4e6; color: #be123c; }
-.alloc-pnl-pill.is-flat { background: #f1f5f9; color: #475569; }
 .alloc-bar-track {
   width: 100%;
   height: 6px;
@@ -2123,35 +2061,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .alloc-bar-fill {
   height: 100%;
   border-radius: 999px;
-  opacity: 0.88;
-}
-.alloc-capital-split {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
-}
-.alloc-split-labels {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: #334155;
-  margin-bottom: 7px;
-}
-.alloc-split-labels > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.alloc-stacked-bar {
-  display: flex;
-  width: 100%;
-  height: 9px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: #e2e8f0;
-  gap: 2px;
+  opacity: 0.9;
 }
 
 /* Earnings & Revisions Radar */
@@ -2164,11 +2074,18 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .radar-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px 20px;
+  gap: 12px 16px;
   margin-bottom: 14px;
 }
+.radar-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.radar-title-row h2 { margin: 0; }
 .radar-badge {
   display: inline-flex;
   align-items: center;
@@ -2328,97 +2245,133 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
 .radar-news-meta { font-size: 11.5px; color: #64748b; white-space: nowrap; }
 
-/* Portfolio AI Insights — Clean Financial Advisor Chat Studio */
+/* Portfolio AI Insights — Colorful, Streamlined Financial Advisor Chat Studio */
 .ai-chat-studio {
   background:
-    radial-gradient(ellipse 60% 45% at 0% 0%, rgba(124, 58, 237, 0.08) 0%, transparent 56%),
-    radial-gradient(ellipse 55% 40% at 100% 0%, rgba(236, 72, 153, 0.06) 0%, transparent 52%),
+    radial-gradient(ellipse 60% 45% at 0% 0%, rgba(124, 58, 237, 0.1) 0%, transparent 56%),
+    radial-gradient(ellipse 55% 40% at 100% 0%, rgba(14, 165, 233, 0.08) 0%, transparent 52%),
+    radial-gradient(ellipse 50% 40% at 50% 100%, rgba(236, 72, 153, 0.07) 0%, transparent 54%),
     #ffffff;
-  border-color: rgba(124, 58, 237, 0.2);
+  border-color: rgba(124, 58, 237, 0.22);
 }
 .ai-studio-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px 20px;
-  margin-bottom: 16px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+  gap: 12px 16px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
-.ai-title-stack { max-width: 720px; }
+.ai-title-stack { display: flex; align-items: center; }
 .ai-eyebrow-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
 }
 .ai-badge-spark {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 5px 13px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #ffffff;
   background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
+  box-shadow: 0 6px 14px -6px rgba(124, 58, 237, 0.55);
 }
 .ai-status-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: 700;
 }
-.ai-status-pill.is-ready { background: #d1fae5; color: #047857; border: 1px solid #6ee7b7; }
-.ai-status-pill.is-demo { background: #ede9fe; color: #6d28d9; border: 1px solid #c4b5fd; }
-.ai-status-pill.is-setup { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
-.ai-quota-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 650;
-  background: #f1f5f9;
-  color: #475569;
-  border: 1px solid rgba(15, 23, 42, 0.09);
-}
-.ai-quota-pill.is-warn { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
-.ai-quota-pill.is-max { background: #ffe4e6; color: #be123c; border-color: #fda4af; }
-.ai-subtitle {
-  margin: 4px 0 0;
-  font-size: 13.5px;
-  color: #475569;
-  line-height: 1.55;
-}
+.ai-status-pill.is-ready { background: #d1fae5; color: #047857; border: 1.5px solid #6ee7b7; }
+.ai-status-pill.is-demo { background: #ede9fe; color: #6d28d9; border: 1.5px solid #c4b5fd; }
+.ai-status-pill.is-setup { background: #fef3c7; color: #b45309; border: 1.5px solid #fcd34d; }
 .ai-controls-bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 10px;
 }
-.ai-select-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.ai-ctrl-frame {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 11px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(79, 70, 229, 0.28);
+  background: #eef2ff;
+  box-shadow: 0 4px 12px -8px rgba(79, 70, 229, 0.35);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.ai-field-label {
-  font-size: 11px;
-  font-weight: 700;
+.ai-ctrl-frame.is-model {
+  background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+  border-color: #a5b4fc;
+}
+.ai-ctrl-frame.is-model .ai-ctrl-tag { color: #4338ca; }
+.ai-ctrl-frame.is-lang {
+  background: linear-gradient(135deg, #e0f2fe 0%, #ecfeff 100%);
+  border-color: #7dd3fc;
+}
+.ai-ctrl-frame.is-lang .ai-ctrl-tag { color: #0369a1; }
+.ai-ctrl-frame:focus-within {
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
+}
+.ai-ctrl-tag {
+  font-size: 10.5px;
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #64748b;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.ai-ctrl-select {
+  appearance: auto;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  border-radius: 8px;
+  padding: 5px 9px;
+  outline: none;
+  cursor: pointer;
 }
 .ai-btn-group {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+.ai-ctrl-btn {
+  appearance: none;
+  border-radius: 11px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 750;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
+}
+.ai-ctrl-btn:hover { transform: translateY(-1px); filter: brightness(0.97); }
+.ai-ctrl-btn.is-new {
+  background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+  border: 1.5px solid #6ee7b7;
+  color: #065f46;
+}
+.ai-ctrl-btn.is-keys {
+  background: linear-gradient(135deg, #fef3c7 0%, #ffedd5 100%);
+  border: 1.5px solid #fcd34d;
+  color: #92400e;
 }
 .ai-primary-btn {
   appearance: none;
@@ -2489,39 +2442,48 @@ a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .ai-starter-card {
   appearance: none;
   text-align: left;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 13px 15px;
-  border-radius: 14px;
-  background: #f8fafd;
-  border: 1px solid rgba(79, 70, 229, 0.16);
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  background: var(--st-bg, #eef2ff);
+  border: 1.5px solid var(--st-border, #c7d2fe);
   cursor: pointer;
   font-family: inherit;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
 }
 .ai-starter-card:hover:not(:disabled) {
   transform: translateY(-2px);
-  background: #eef2ff;
-  border-color: #6366f1;
-  box-shadow: 0 10px 20px -14px rgba(79, 70, 229, 0.45);
+  filter: brightness(0.98);
+  box-shadow: 0 10px 20px -14px rgba(15, 23, 42, 0.35);
 }
 .ai-starter-card:disabled { opacity: 0.55; cursor: not-allowed; }
+.ai-starter-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--st-accent, #4f46e5);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.85);
+  flex-shrink: 0;
+}
 .ai-starter-title {
   font-size: 13px;
   font-weight: 750;
-  color: #1e293b;
+  color: var(--st-text, #1e293b);
+  line-height: 1.3;
 }
-.ai-starter-desc {
-  font-size: 12px;
-  line-height: 1.45;
-  color: #64748b;
-}
+.ai-starter-card:nth-child(1) { --st-bg: #eef2ff; --st-border: #c7d2fe; --st-accent: #4f46e5; --st-text: #312e81; }
+.ai-starter-card:nth-child(2) { --st-bg: #e0f2fe; --st-border: #bae6fd; --st-accent: #0284c7; --st-text: #0c4a6e; }
+.ai-starter-card:nth-child(3) { --st-bg: #ecfdf5; --st-border: #a7f3d0; --st-accent: #059669; --st-text: #064e3b; }
+.ai-starter-card:nth-child(4) { --st-bg: #fef3c7; --st-border: #fde68a; --st-accent: #d97706; --st-text: #78350f; }
+.ai-starter-card:nth-child(5) { --st-bg: #ffe4e6; --st-border: #fecdd3; --st-accent: #e11d48; --st-text: #881337; }
+.ai-starter-card:nth-child(6) { --st-bg: #f5f3ff; --st-border: #ddd6fe; --st-accent: #7c3aed; --st-text: #4c1d95; }
 .ai-chat-thread {
   display: flex;
   flex-direction: column;
@@ -2530,19 +2492,17 @@ a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
   padding: 16px;
   margin-bottom: 14px;
   border-radius: 16px;
-  background: #f8fafd;
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: linear-gradient(180deg, #f8fafd 0%, #f4f7ff 100%);
+  border: 1px solid rgba(79, 70, 229, 0.12);
 }
 .ai-chat-empty {
   margin: auto;
   text-align: center;
-  padding: 26px 16px;
-  max-width: 540px;
+  padding: 24px 14px;
   color: #475569;
   font-size: 14px;
-  line-height: 1.6;
 }
-.ai-chat-empty strong { display: block; color: #0f172a; font-size: 15.5px; margin-bottom: 5px; }
+.ai-chat-empty strong { display: block; color: #0f172a; font-size: 15px; }
 .ai-chat-row {
   display: flex;
   align-items: flex-start;
@@ -2553,7 +2513,7 @@ a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
   width: 36px;
   height: 36px;
   border-radius: 12px;
-  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 65%, #db2777 100%);
+  background: linear-gradient(135deg, #4f46e5 0%, #0284c7 50%, #db2777 100%);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -2562,55 +2522,102 @@ a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
   box-shadow: 0 6px 14px -6px rgba(124, 58, 237, 0.55);
 }
 .ai-chat-msg {
-  padding: 14px 18px;
+  padding: 15px 18px;
   border-radius: 16px;
-  font-size: 14.3px;
-  line-height: 1.68;
+  font-size: 14.2px;
+  line-height: 1.65;
 }
 .ai-chat-msg.is-user {
   max-width: 78%;
-  background: linear-gradient(135deg, #4f46e5, #6366f1);
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
   color: #ffffff;
-  font-weight: 500;
+  font-weight: 550;
   white-space: pre-wrap;
   border-bottom-right-radius: 5px;
   box-shadow: 0 8px 18px -10px rgba(79, 70, 229, 0.55);
 }
 .ai-chat-msg.is-assistant {
+  position: relative;
+  overflow: hidden;
   flex: 1 1 auto;
   background: #ffffff;
-  border: 1px solid rgba(79, 70, 229, 0.16);
-  border-left: 3.5px solid #4f46e5;
+  border: 1.5px solid rgba(99, 102, 241, 0.22);
   color: #1e293b;
   border-top-left-radius: 6px;
-  box-shadow: 0 4px 14px -10px rgba(15, 23, 42, 0.14);
+  padding-top: 18px;
+  box-shadow: 0 8px 24px -16px rgba(79, 70, 229, 0.26);
 }
+.ai-chat-msg.is-assistant::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #4f46e5 0%, #0284c7 28%, #059669 55%, #d97706 80%, #db2777 100%);
+}
+.ai-sec-block {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--sec-border, rgba(79, 70, 229, 0.16));
+  border-left: 4px solid var(--sec-accent, #4f46e5);
+  background: var(--sec-bg, #f8fafd);
+}
+.ai-sec-block:last-of-type { margin-bottom: 0; }
+.ai-sec-block.ai-sec-main { --sec-accent: #4f46e5; --sec-bg: #f5f7ff; --sec-border: #c7d2fe; --sec-pill-bg: #e0e7ff; --sec-pill-fg: #3730a3; }
+.ai-sec-block.ai-sec-pos { --sec-accent: #059669; --sec-bg: #f0fdf4; --sec-border: #a7f3d0; --sec-pill-bg: #d1fae5; --sec-pill-fg: #065f46; }
+.ai-sec-block.ai-sec-risk { --sec-accent: #e11d48; --sec-bg: #fff1f2; --sec-border: #fecdd3; --sec-pill-bg: #ffe4e6; --sec-pill-fg: #9f1239; }
+.ai-sec-block.ai-sec-idea { --sec-accent: #d97706; --sec-bg: #fffbeb; --sec-border: #fde68a; --sec-pill-bg: #fef3c7; --sec-pill-fg: #92400e; }
+.ai-sec-block.ai-sec-news { --sec-accent: #0284c7; --sec-bg: #f0f9ff; --sec-border: #bae6fd; --sec-pill-bg: #e0f2fe; --sec-pill-fg: #075985; }
 .ai-chat-msg.is-assistant h3 {
-  margin: 14px 0 6px;
-  font-size: 14.8px;
-  font-weight: 750;
-  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0 8px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  background: var(--sec-pill-bg, #eef2ff);
+  color: var(--sec-pill-fg, #3730a3);
 }
-.ai-chat-msg.is-assistant h3:first-child { margin-top: 0; }
-.ai-chat-msg.is-assistant p { margin: 0 0 9px; }
+.ai-chat-msg.is-assistant p { margin: 0 0 8px; }
 .ai-chat-msg.is-assistant p:last-child { margin-bottom: 0; }
-.ai-chat-msg.is-assistant ul { margin: 4px 0 10px; padding-left: 20px; }
-.ai-chat-msg.is-assistant li { margin-bottom: 6px; }
+.ai-chat-msg.is-assistant ul { margin: 4px 0 6px; padding-left: 0; list-style: none; }
+.ai-chat-msg.is-assistant li {
+  position: relative;
+  padding-left: 16px;
+  margin-bottom: 6px;
+}
+.ai-chat-msg.is-assistant li:last-child { margin-bottom: 0; }
+.ai-chat-msg.is-assistant li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sec-accent, #4f46e5);
+}
+.ai-chat-msg.is-assistant strong { color: #0f172a; }
 .ai-chat-msg.is-assistant code {
-  background: #eef2ff;
+  background: #e0e7ff;
   color: #3730a3;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
   font-family: var(--font-mono);
   font-size: 12.5px;
+  font-weight: 700;
 }
 .ai-chat-model-tag {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  border-top: 1px solid rgba(15, 23, 42, 0.07);
   font-size: 11px;
-  font-weight: 650;
-  color: #64748b;
+  font-weight: 700;
+  color: #6366f1;
 }
 .ai-chat-msg.is-error {
   flex: 1 1 auto;
@@ -3082,65 +3089,48 @@ header.hero {
 .nav-hover-preview {
   position: fixed;
   z-index: 80;
-  width: 300px;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
   pointer-events: none;
-  background: rgba(255, 255, 255, 0.98);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  border-top: 3.5px solid #4f46e5;
-  border-radius: 15px;
-  padding: 13px 15px;
-  box-shadow: 0 20px 44px -16px rgba(15, 23, 42, 0.25), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
-  animation: navPreviewIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
-}
-@keyframes navPreviewIn {
-  from { opacity: 0; transform: translateY(5px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-.nhp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.nhp-title {
-  font-size: 13.5px;
-  font-weight: 750;
-  color: #0f172a;
-}
-.nhp-badge {
-  font-size: 10.5px;
-  font-weight: 750;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #eef2ff;
-  color: #3730a3;
-}
-.nhp-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  padding: 10px;
+  background: radial-gradient(circle at 30% 25%, #ffffff 0%, var(--nhp-bg, #eef2ff) 100%);
+  backdrop-filter: blur(12px);
+  border: 2.5px solid var(--nhp-accent, #4f46e5);
+  box-shadow: 0 18px 36px -14px rgba(15, 23, 42, 0.28), 0 0 0 4px rgba(255, 255, 255, 0.85);
+  animation: navCircleIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.nhp-list li {
-  position: relative;
-  padding-left: 14px;
-  font-size: 12.2px;
-  line-height: 1.42;
-  color: #475569;
+.nav-hover-preview[hidden] { display: none !important; }
+@keyframes navCircleIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.86); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
-.nhp-list li::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--nhp-accent, #4f46e5);
+.nhp-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nhp-accent, #4f46e5);
+}
+.nhp-icon svg { width: 18px; height: 18px; }
+.nhp-stat {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--nhp-accent, #4f46e5);
+  line-height: 1.1;
+}
+.nhp-hint {
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: #334155;
+  white-space: pre-line;
 }
 @media (max-width: 820px) {
   .nav-clouds { width: 100%; }
@@ -5742,7 +5732,7 @@ _LIVE_SCRIPT = """
         const net = Number(summary.section_c_net_pln || 0);
         const netSign = net > 0 ? '+' : '';
         const netTone = net >= 0 ? 'pos' : 'neg';
-        const netSub = net >= 0 ? 'Dochód (Taxable profit)' : 'Strata (Tax loss — 0 PLN tax)';
+        const netSub = net >= 0 ? 'Dochód' : 'Strata (0 PLN tax)';
         const secCTax = Number(summary.section_c_tax_pln || 0);
         const divDue = Number(summary.dividends_tax_due_pln || 0);
         const totTax = Number(summary.total_tax_due_pln || 0);
@@ -5752,70 +5742,70 @@ _LIVE_SCRIPT = """
           buildStatCardJs(
             'Total PIT-38 tax payable (' + scopeLabel + ')',
             fmtNum(totTax, 2) + ' PLN',
-            'statutory full-PLN: ' + Number(summary.total_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN · Section C + Dividend top-up',
+            'rounded: ' + Number(summary.total_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
             totTax > 0 ? 'neg' : 'pos',
             'pit38_total_tax',
             'pit38-total-card'
           ) +
           '</div>' +
-          '<h3 class="pit38-subhead">PIT-38 Section C — Capital gains on equity sales (FIFO, Art. 30b)</h3>' +
+          '<h3 class="pit38-subhead">Section C — Equity sales (FIFO, Art. 30b)</h3>' +
           '<div class="stat-grid pit38-grid">' +
           buildStatCardJs(
-            'Section C revenue (Przychód)',
+            'Revenue (Przychód)',
             fmtNum(summary.section_c_revenue_pln, 2) + ' PLN',
-            Number(summary.sold_lots_count || 0) + ' matched FIFO lot slices · D−1 NBP',
+            Number(summary.sold_lots_count || 0) + ' FIFO lots · D−1 NBP',
             'neutral',
             'pit38_revenue'
           ) +
           buildStatCardJs(
-            'Deductible costs (Koszty)',
+            'Costs (Koszty)',
             fmtNum(summary.section_c_costs_pln, 2) + ' PLN',
-            'FIFO acquisition + commissions (' + fmtNum(summary.section_c_commissions_pln, 2) + ' PLN)',
+            'commissions: ' + fmtNum(summary.section_c_commissions_pln, 2) + ' PLN',
             'neutral',
             'pit38_costs'
           ) +
           buildStatCardJs(
-            'Profit / loss (Dochód / Strata)',
+            'Profit / loss',
             netSign + fmtNum(net, 2) + ' PLN',
             netSub,
             netTone,
             'pit38_income'
           ) +
           buildStatCardJs(
-            'Section C 19% tax due',
+            '19% tax due',
             fmtNum(secCTax, 2) + ' PLN',
-            'tax base: ' + Number(summary.section_c_tax_base_rounded_pln || 0).toLocaleString('en-US') + ' PLN → ' + Number(summary.section_c_tax_rounded_pln || 0).toLocaleString('en-US') + ' PLN rounded',
+            'base ' + Number(summary.section_c_tax_base_rounded_pln || 0).toLocaleString('en-US') + ' → ' + Number(summary.section_c_tax_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
             secCTax > 0 ? 'neg' : 'pos',
             null
           ) +
           '</div>' +
-          '<h3 class="pit38-subhead">Dividends & foreign withholding tax (Podatek u źródła, Art. 30a)</h3>' +
+          '<h3 class="pit38-subhead">Dividends & foreign WHT (Art. 30a)</h3>' +
           '<div class="stat-grid pit38-grid">' +
           buildStatCardJs(
-            'Gross dividends (Przychód)',
+            'Gross dividends',
             fmtNum(summary.dividends_gross_pln, 2) + ' PLN',
-            Number(summary.dividends_count || 0) + ' dividend payments at D−1 NBP',
+            Number(summary.dividends_count || 0) + ' payouts · D−1 NBP',
             'neutral',
             null
           ) +
           buildStatCardJs(
-            'Polish 19% flat tax',
+            'Polish 19% tax',
             fmtNum(summary.dividends_polish_tax_19_pln, 2) + ' PLN',
-            '19% statutory dividend tax before credit',
+            '',
             'neutral',
             null
           ) +
           buildStatCardJs(
-            'Foreign WHT credit (Odliczenie)',
+            'Foreign WHT credit',
             fmtNum(summary.dividends_wht_credit_pln, 2) + ' PLN',
-            'paid abroad: ' + fmtNum(summary.dividends_wht_paid_pln, 2) + ' PLN (capped at 19%)',
+            'paid abroad: ' + fmtNum(summary.dividends_wht_paid_pln, 2) + ' PLN',
             Number(summary.dividends_wht_credit_pln || 0) > 0 ? 'pos' : 'neutral',
             'pit38_wht_credit'
           ) +
           buildStatCardJs(
-            'Dividend tax to pay (Do dopłaty)',
+            'Dividend tax due',
             fmtNum(divDue, 2) + ' PLN',
-            'statutory rounded: ' + Number(summary.dividends_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN · net Polish surcharge',
+            'rounded: ' + Number(summary.dividends_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
             divDue > 0 ? 'neg' : 'pos',
             null
           ) +
@@ -5870,7 +5860,7 @@ _LIVE_SCRIPT = """
       });
     }
 
-    // Interactive Navigation Tab Hover Previews
+    // Compact Circular Navigation Tab Hover Previews
     (function initNavHoverPreview() {
       const previewEl = document.getElementById('nav-hover-preview');
       if (!previewEl || !NAV_PREVIEWS) return;
@@ -5888,24 +5878,22 @@ _LIVE_SCRIPT = """
         const info = key && NAV_PREVIEWS[key];
         if (!info) { hidePreview(); return; }
         const accent = info.accent || '#4f46e5';
-        previewEl.style.borderTopColor = accent;
+        const bg = info.bg || '#eef2ff';
         previewEl.style.setProperty('--nhp-accent', accent);
-        const itemsHtml = (info.items || []).map(function(it) {
-          return '<li>' + escHtml(String(it)) + '</li>';
-        }).join('');
+        previewEl.style.setProperty('--nhp-bg', bg);
+        const iconNode = btn.querySelector('.nav-icon');
+        const iconHtml = iconNode ? ('<span class="nhp-icon">' + iconNode.outerHTML + '</span>') : '';
         previewEl.innerHTML =
-          '<div class="nhp-head">' +
-            '<span class="nhp-title">' + escHtml(info.title || '') + '</span>' +
-            (info.badge ? '<span class="nhp-badge" style="color:' + escHtml(accent) + ';background:' + escHtml(info.badge_bg || '#eef2ff') + ';">' + escHtml(info.badge) + '</span>' : '') +
-          '</div>' +
-          '<ul class="nhp-list">' + itemsHtml + '</ul>';
+          iconHtml +
+          '<span class="nhp-stat">' + escHtml(info.stat || '') + '</span>' +
+          '<span class="nhp-hint">' + escHtml(info.hint || '') + '</span>';
         previewEl.hidden = false;
         previewEl.setAttribute('aria-hidden', 'false');
 
         const btnRect = btn.getBoundingClientRect();
-        const cardW = previewEl.offsetWidth || 300;
-        const left = Math.max(12, Math.min(window.innerWidth - cardW - 12, btnRect.left + btnRect.width / 2 - cardW / 2));
-        const top = Math.min(window.innerHeight - (previewEl.offsetHeight || 140) - 12, btnRect.bottom + 10);
+        const size = previewEl.offsetWidth || 112;
+        const left = Math.max(12, Math.min(window.innerWidth - size - 12, btnRect.left + btnRect.width / 2 - size / 2));
+        const top = Math.min(window.innerHeight - size - 12, btnRect.bottom + 10);
         previewEl.style.left = left.toFixed(0) + 'px';
         previewEl.style.top = Math.max(8, top).toFixed(0) + 'px';
       }
@@ -5914,7 +5902,7 @@ _LIVE_SCRIPT = """
         btn.addEventListener('mouseenter', function() { showPreview(btn); });
         btn.addEventListener('focus', function() { showPreview(btn); });
         btn.addEventListener('mouseleave', function() {
-          hideTimer = setTimeout(hidePreview, 90);
+          hideTimer = setTimeout(hidePreview, 80);
         });
         btn.addEventListener('blur', hidePreview);
         btn.addEventListener('click', hidePreview);
@@ -5966,9 +5954,9 @@ _LIVE_SCRIPT = """
           const nxtVal = nxt && nxt.symbol ? (nxt.symbol + ' · ' + nxt.date) : 'No upcoming dates';
 
           kpiWrap.innerHTML =
-            buildStatCardJs('Weighted target upside', upVal, 'across ' + covW + '% analyst-covered equity weight', upTone, null, '') +
-            buildStatCardJs('30-day EPS revisions', revVal, 'upward vs downward analyst estimate revisions', revTone, null, '') +
-            buildStatCardJs('Next upcoming earnings', nxtVal, 'earliest scheduled earnings release', 'neutral', null, '');
+            buildStatCardJs('Target upside', upVal, covW + '% covered', upTone, null, '') +
+            buildStatCardJs('30d EPS revisions', revVal, 'up / down', revTone, null, '') +
+            buildStatCardJs('Next earnings', nxtVal, '', 'neutral', null, '');
         }
 
         if (!holdings.length) {
@@ -6062,7 +6050,7 @@ _LIVE_SCRIPT = """
 
           return (
             '<tr>' +
-              '<td><div class="radar-sym-cell"><span class="radar-sym-main">' + escHtml(h.symbol || '') + '</span><span class="radar-sym-sub">' + Number(h.weight_pct || 0).toFixed(1) + '% · ' + escHtml(h.currency || '') + '</span></div></td>' +
+              '<td><div class="radar-sym-cell"><span class="radar-sym-main">' + escHtml(h.symbol || '') + '</span><span class="radar-sym-sub">' + escHtml(h.currency || '') + '</span></div></td>' +
               '<td>' + targetCell + '</td>' +
               '<td>' + consCell + '</td>' +
               '<td>' + revCell + '</td>' +
@@ -6147,7 +6135,7 @@ _LIVE_SCRIPT = """
             }
           } finally {
             radarRefreshBtn.disabled = false;
-            radarRefreshBtn.textContent = 'Refresh live radar';
+            radarRefreshBtn.textContent = 'Refresh';
           }
         });
       }
@@ -6168,7 +6156,6 @@ _LIVE_SCRIPT = """
       const clearChatBtn = document.getElementById('ai-chat-clear-btn');
       const settingsFb = document.getElementById('ai-settings-feedback');
       const statusPill = document.getElementById('ai-key-status-pill');
-      const quotaPill = document.getElementById('ai-quota-pill');
       const googleStatusEl = document.getElementById('ai-google-status');
       const finnhubStatusEl = document.getElementById('ai-finnhub-status');
       const startersWrap = document.getElementById('ai-starter-prompts');
@@ -6182,64 +6169,52 @@ _LIVE_SCRIPT = """
         en: [
           {
             title: 'Portfolio summary from latest news',
-            desc: 'Full diagnosis combining holdings, risk profile, analyst targets & company headlines.',
             prompt: 'Create a full summary of my portfolio based on my current holdings, performance, risk metrics, and the latest available news & analyst forecasts.'
           },
           {
             title: 'Company news & analyst briefing',
-            desc: 'Concrete digest of recent headlines, earnings surprises & broker rating moves.',
             prompt: 'Give me a structured briefing of the latest company news, earnings surprises, and recent analyst upgrades or downgrades across my open holdings.'
           },
           {
             title: 'Strengths, weaknesses & bold ideas',
-            desc: 'Candid advisor critique with concrete changes and rebalancing ideas to consider.',
             prompt: 'Be direct as a financial advisor: what are the strongest and weakest parts of my current strategy, where are my biggest blind spots, and what 3 concrete changes should I consider?'
           },
           {
             title: 'EPS revisions & price targets',
-            desc: 'Spot which holdings analysts are upgrading vs. cutting ahead of earnings.',
             prompt: 'Which holdings in my portfolio have the strongest and weakest 30-day EPS revisions, 90-day EPS trends, and analyst price target upside?'
           },
           {
             title: 'Concentration & downside risk audit',
-            desc: 'Identify single-stock, sector, and drawdown vulnerabilities if markets pull back.',
             prompt: 'Audit my concentration across top positions and sectors alongside my historical drawdown and volatility — where am I most vulnerable in a market correction?'
           },
           {
             title: 'Upcoming earnings watchlist',
-            desc: 'Key upcoming report dates and what catalysts or risks matter most for each stock.',
             prompt: 'Which companies in my portfolio report earnings next, how did they perform on recent surprises, and what risks should I watch before each release?'
           }
         ],
         pl: [
           {
             title: 'Podsumowanie portfela na podstawie newsów',
-            desc: 'Pełna diagnoza łącząca obecne pozycje, wyniki, ryzyko i najnowsze newsy ze spółek.',
             prompt: 'Stwórz kompleksowe podsumowanie mojego portfela na podstawie obecnych pozycji, wyników, ryzyka oraz dostępnych newsów i prognoz analityków.'
           },
           {
             title: 'Przegląd newsów ze spółek w portfelu',
-            desc: 'Konkretny przegląd najnowszych wiadomości, zaskoczeń wynikowych i zmian rekomendacji.',
             prompt: 'Zrób konkretny, uporządkowany przegląd najnowszych newsów, zaskoczeń wynikowych oraz zmian rekomendacji analityków dla spółek z mojego portfela.'
           },
           {
             title: 'Mocne i słabe strony + pomysły zmian',
-            desc: 'Bezpośrednia ocena strategii z konkretnymi pomysłami korekt wartych rozważenia.',
             prompt: 'Oceń mój portfel bezpośrednio jak doradca finansowy: jakie są największe mocne i słabe strony obecnej strategii, główne ryzyka oraz 3 konkretne zmiany warte rozważenia?'
           },
           {
             title: 'Rewizje EPS i ceny docelowe analityków',
-            desc: 'Sprawdź, którym spółkom analitycy podnoszą, a którym tną prognozy zysków.',
             prompt: 'Które spółki w moim portfelu mają najlepsze, a które najsłabsze 30-dniowe rewizje prognoz EPS, 90-dniowy trend zysków i potencjał względem cen docelowych?'
           },
           {
             title: 'Audyt ryzyka koncentracji i obsunięć',
-            desc: 'Wskaż najsłabsze punkty w koncentracji spółek, sektorów i zmienności.',
             prompt: 'Przeanalizuj moje ryzyko koncentracji w największych spółkach i sektorach na tle historycznego obsunięcia kapitału — gdzie portfel jest najbardziej wrażliwy na korektę?'
           },
           {
             title: 'Kalendarz wyników i lista obserwacyjna',
-            desc: 'Najbliższe daty raportów kwartalnych i kluczowe czynniki ryzyka przed wynikami.',
             prompt: 'Które spółki z mojego portfela publikują wyniki najszybciej, jak wypadły w ostatnich zaskoczeniach wynikowych i na jakie ryzyka zwrócić uwagę przed raportami?'
           }
         ]
@@ -6294,44 +6269,6 @@ _LIVE_SCRIPT = """
         return src || 'environment';
       }
 
-      function todayStorageKey() {
-        const d = new Date();
-        return 'xtb_ai_usage_' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-      }
-
-      function readUsageMap() {
-        try {
-          const raw = window.localStorage.getItem(todayStorageKey());
-          const obj = raw ? JSON.parse(raw) : {};
-          return (obj && typeof obj === 'object') ? obj : {};
-        } catch (e) {
-          return {};
-        }
-      }
-
-      function incrementUsage(modelId) {
-        try {
-          const map = readUsageMap();
-          map[modelId] = Number(map[modelId] || 0) + 1;
-          window.localStorage.setItem(todayStorageKey(), JSON.stringify(map));
-        } catch (e) {}
-        refreshQuotaPill();
-      }
-
-      function refreshQuotaPill() {
-        if (!quotaPill) return;
-        const model = (modelSel && modelSel.value) || 'gemini-4-hydrogen';
-        const used = Number(readUsageMap()[model] || 0);
-        quotaPill.classList.remove('is-warn', 'is-max');
-        if (model === 'gemini-4-hydrogen') {
-          quotaPill.textContent = 'Hydrogen free tier: ' + used + ' / 20 today';
-          if (used >= 20) quotaPill.classList.add('is-max');
-          else if (used >= 15) quotaPill.classList.add('is-warn');
-        } else {
-          quotaPill.textContent = model + ': ' + used + ' req today';
-        }
-      }
-
       function updateStatusUI(statusObj) {
         const st = statusObj || {};
         aiConfigured = Boolean(st.configured || aiSessionKey);
@@ -6343,16 +6280,16 @@ _LIVE_SCRIPT = """
           statusPill.classList.remove('is-ready', 'is-demo', 'is-setup');
           if (IS_DEMO && !aiSessionKey && !st.configured) {
             statusPill.classList.add('is-demo');
-            statusPill.textContent = 'Offline Demo Preview · BYOK ready';
+            statusPill.textContent = 'Demo · BYOK ready';
           } else if (aiConfigured && fhConfigured) {
             statusPill.classList.add('is-ready');
-            statusPill.textContent = 'Gemini (' + sourceNice(gSrc) + ') + Finnhub Connected';
+            statusPill.textContent = 'Gemini + Finnhub';
           } else if (aiConfigured) {
             statusPill.classList.add('is-ready');
-            statusPill.textContent = 'Gemini Connected (' + sourceNice(gSrc) + ') · Yahoo Radar';
+            statusPill.textContent = 'Gemini (' + sourceNice(gSrc) + ')';
           } else {
             statusPill.classList.add('is-setup');
-            statusPill.textContent = 'API Key Needed (Bring Your Own Free Key)';
+            statusPill.textContent = 'Add API Key';
           }
         }
         if (googleStatusEl) {
@@ -6361,7 +6298,7 @@ _LIVE_SCRIPT = """
         }
         if (finnhubStatusEl) {
           finnhubStatusEl.className = 'ai-key-state ' + (fhConfigured ? 'is-on' : 'is-opt');
-          finnhubStatusEl.textContent = fhConfigured ? ('Connected (' + sourceNice(fSrc) + ')') : 'Optional · Yahoo works free';
+          finnhubStatusEl.textContent = fhConfigured ? ('Connected (' + sourceNice(fSrc) + ')') : 'Optional';
         }
       }
 
@@ -6372,8 +6309,8 @@ _LIVE_SCRIPT = """
         startersWrap.innerHTML = cards.map(function(item, idx) {
           return (
             '<button type="button" class="ai-starter-card" data-starter-idx="' + idx + '">' +
+              '<span class="ai-starter-dot" aria-hidden="true"></span>' +
               '<span class="ai-starter-title">' + escHtml(item.title) + '</span>' +
-              '<span class="ai-starter-desc">' + escHtml(item.desc) + '</span>' +
             '</button>'
           );
         }).join('');
@@ -6387,8 +6324,8 @@ _LIVE_SCRIPT = """
         });
         if (chatInput) {
           chatInput.placeholder = lang === 'pl'
-            ? 'Zapytaj doradcę o swój portfel, newsy ze spółek, ryzyko lub pomysły zmian…'
-            : 'Ask your portfolio advisor anything in English or Polish…';
+            ? 'Zapytaj o swój portfel…'
+            : 'Ask about your portfolio…';
         }
         if (chatSendBtn && !aiBusy) {
           chatSendBtn.textContent = lang === 'pl' ? 'Wyślij' : 'Send';
@@ -6398,27 +6335,26 @@ _LIVE_SCRIPT = """
       function renderEmptyGreeting() {
         if (!chatThread) return;
         const lang = (langSel && langSel.value === 'pl') ? 'pl' : 'en';
-        const title = lang === 'pl'
-          ? 'Wybierz przykładowe pytanie powyżej lub napisz własne poniżej'
-          : 'Pick a starter prompt above or ask your own question below';
-        const body = (aiConfigured || aiSessionKey)
-          ? (lang === 'pl'
-              ? 'Twój doradca ma w kontekście wszystkie pozycje portfela, metryki ryzyka oraz live Radar Wyników i newsy z Yahoo Finance / Finnhub.'
-              : 'Your advisor sees your current holdings, performance, risk profile, and live Yahoo Finance + Finnhub analyst & news radar.')
-          : (lang === 'pl'
-              ? 'Aby rozmawiać na żywo, kliknij „API Keys” powyżej i wklej swój darmowy klucz Google AI Studio (klucz zostaje wyłącznie u Ciebie).'
-              : 'To chat live, click "API Keys" above and paste your free Google AI Studio key (stored locally on your device only).');
-        chatThread.innerHTML =
-          '<div class="ai-chat-empty">' +
-            '<strong>' + escHtml(title) + '</strong>' +
-            '<span>' + escHtml(body) + '</span>' +
-          '</div>';
+        const title = (aiConfigured || aiSessionKey)
+          ? (lang === 'pl' ? 'Wybierz pytanie powyżej lub napisz własne' : 'Pick a prompt above or ask anything below')
+          : (lang === 'pl' ? 'Dodaj swój klucz w „API Keys”, aby uruchomić czat' : 'Add your free key in "API Keys" to start chatting');
+        chatThread.innerHTML = '<div class="ai-chat-empty"><strong>' + escHtml(title) + '</strong></div>';
+      }
+
+      function sectionToneForHeading(titleText) {
+        const s = String(titleText || '').toLowerCase();
+        if (/(strength|mocn|plus|atut|zalet|upside|winner)/.test(s)) return 'pos';
+        if (/(weak|risk|vulnerab|blind|drawdown|słab|ryzyk|zagroż|obsuni|wad|uwag)/.test(s)) return 'risk';
+        if (/(idea|change|action|rebalan|suggest|recommend|pomysł|zmian|korek|rekomend|rozważ|plan|krok)/.test(s)) return 'idea';
+        if (/(news|earning|analyst|target|revision|headline|wiadomoś|wynik|rewizj|celow|kalendarz|raport)/.test(s)) return 'news';
+        return 'main';
       }
 
       function renderChatMarkdown(rawText) {
         const lines = String(rawText || '').replace(/\\r\\n/g, '\\n').split('\\n');
         let html = '';
         let inList = false;
+        let inSection = false;
         function inlineFmt(s) {
           return escHtml(s)
             .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -6433,7 +6369,10 @@ _LIVE_SCRIPT = """
           const headingMatch = line.match(/^#{1,4}\\s+(.*)$/);
           if (headingMatch) {
             if (inList) { html += '</ul>'; inList = false; }
-            html += '<h3>' + inlineFmt(headingMatch[1]) + '</h3>';
+            if (inSection) { html += '</div>'; }
+            const tone = sectionToneForHeading(headingMatch[1]);
+            html += '<div class="ai-sec-block ai-sec-' + tone + '"><h3>' + inlineFmt(headingMatch[1]) + '</h3>';
+            inSection = true;
             return;
           }
           const bulletMatch = line.match(/^(?:[-*•]|\\d+\\.)\\s+(.*)$/);
@@ -6446,6 +6385,7 @@ _LIVE_SCRIPT = """
           }
         });
         if (inList) html += '</ul>';
+        if (inSection) html += '</div>';
         return html || '<p></p>';
       }
 
@@ -6593,7 +6533,6 @@ _LIVE_SCRIPT = """
             answer = await browserDirectGemini(model, ADVISOR_PROMPT + langNote, contents);
           }
           removeTypingIndicator();
-          incrementUsage(usedModel);
           aiChatHistory.push({ role: 'user', text: q });
           aiChatHistory.push({ role: 'assistant', text: answer });
           appendChatMessage('assistant', answer, usedModel);
@@ -6694,9 +6633,6 @@ _LIVE_SCRIPT = """
           if (chatThread.querySelector('.ai-chat-empty')) renderEmptyGreeting();
         });
       }
-      if (modelSel) {
-        modelSel.addEventListener('change', refreshQuotaPill);
-      }
 
       if (chatForm) {
         chatForm.addEventListener('submit', function(e) {
@@ -6706,7 +6642,6 @@ _LIVE_SCRIPT = """
       }
 
       renderStarterPrompts();
-      refreshQuotaPill();
       if (Array.isArray(AI_INITIAL_CHAT) && AI_INITIAL_CHAT.length) {
         AI_INITIAL_CHAT.forEach(function(msg) {
           appendChatMessage(msg.role || 'assistant', msg.text || '', msg.model || '', false);
@@ -6952,7 +6887,7 @@ def render_html_report(data: ReportData) -> str:
         f"{_chart(plot_nav_with_deposits(data.nav, data.currency), plot_id='chart-nav')}"
         "</div>"
         "<div class='panel-block' id='risk-monthly'>"
-        "<h2>Risk and monthly TWR returns</h2>"
+        "<h2>Risk &amp; monthly returns</h2>"
         f"<div id='live-risk'>{_risk_cards_html(data.risk, data.trade_stats)}</div>"
         f"{_chart(plot_monthly_returns_heatmap(data.twr_returns, data.currency), plot_id='chart-monthly')}"
         "</div>"
@@ -6966,7 +6901,7 @@ def render_html_report(data: ReportData) -> str:
     panel_benchmarks = (
         "<section id='benchmarks' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block'>"
-        "<h2>Compare portfolio performance</h2>"
+        "<h2>Benchmarks</h2>"
         "<div class='interactive-toolbar'>"
         "<div class='filter-group' id='bench-toggle-group'>"
         f"{bench_buttons}"
@@ -6974,10 +6909,10 @@ def render_html_report(data: ReportData) -> str:
         "<div class='custom-bench-form'>"
         f"{preset_select_html}"
         "<input type='text' id='custom-bench-input' list='custom-bench-list' class='search-input' "
-        "placeholder='Or enter a ticker (e.g. AAPL, SMH, XTB.WA)...'>"
+        "placeholder='Ticker (e.g. AAPL, SMH, XTB.WA)...'>"
         f"<datalist id='custom-bench-list'>{datalist_html}</datalist>"
-        "<button type='button' id='custom-bench-add-btn' class='bench-add-btn'>+ Add comparison</button>"
-        "<button type='button' id='export-bench-csv' class='filter-btn'>Download comparison CSV</button>"
+        "<button type='button' id='custom-bench-add-btn' class='bench-add-btn'>+ Add</button>"
+        "<button type='button' id='export-bench-csv' class='filter-btn'>Export CSV</button>"
         "<span id='custom-bench-feedback' class='bench-feedback' role='status' aria-live='polite'></span>"
         "</div>"
         "</div>"
@@ -6986,30 +6921,27 @@ def render_html_report(data: ReportData) -> str:
         "</section>"
     )
 
-    # Panel 3: Holdings (Portfolio Structure with amounts & %, Earnings & Revisions Radar, Company P&L)
+    # Panel 3: Holdings (Portfolio Allocation with amounts & %, Earnings & Revisions Radar, Company P&L)
     holdings_struct = build_holdings_structure_data(data)
     panel_holdings = (
         "<section id='holdings' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block holdings-structure-panel' id='holdings-structure-panel'>"
-        "<div class='holdings-panel-head'>"
-        "<h2>Portfolio structure &amp; open holdings</h2>"
-        f"<span class='muted'>Exact values in {data.currency.upper()} alongside equity &amp; total NAV weights</span>"
-        "</div>"
+        "<h2>Portfolio allocation</h2>"
         f"<div id='live-holdings-structure'>{_holdings_structure_html(holdings_struct)}</div>"
         "</div>"
         f"{_holdings_radar_panel_html()}"
         "<div class='panel-block' id='holdings-pnl-panel'>"
-        "<h2>Company profit and loss (ranked by total profit and loss)</h2>"
+        "<h2>Company P&amp;L</h2>"
         f"{_chart(plot_company_pnl(data.company_pnl, data.currency), plot_id='chart-pnl')}"
         "<div class='interactive-toolbar'>"
         "<div class='filter-group'>"
-        "<button type='button' class='filter-btn active' data-company-filter='all'>All companies</button>"
-        "<button type='button' class='filter-btn' data-company-filter='gain'>Profitable (+)</button>"
-        "<button type='button' class='filter-btn' data-company-filter='loss'>Loss-making (−)</button>"
-        "<button type='button' class='filter-btn' data-company-filter='open'>Open positions</button>"
-        "<button type='button' class='filter-btn' data-company-filter='closed'>Closed positions</button>"
+        "<button type='button' class='filter-btn active' data-company-filter='all'>All</button>"
+        "<button type='button' class='filter-btn' data-company-filter='gain'>Profitable</button>"
+        "<button type='button' class='filter-btn' data-company-filter='loss'>Loss</button>"
+        "<button type='button' class='filter-btn' data-company-filter='open'>Open</button>"
+        "<button type='button' class='filter-btn' data-company-filter='closed'>Closed</button>"
         "</div>"
-        "<input type='search' id='company-search-input' class='search-input' placeholder='Search by ticker (e.g. AMD, NVDA)...'>"
+        "<input type='search' id='company-search-input' class='search-input' placeholder='Search ticker...'>"
         "</div>"
         f"<div id='live-company-pnl'>{_table_html(format_company_pnl_table(data.company_pnl, data.currency))}</div>"
         "</div>"
@@ -7020,15 +6952,15 @@ def render_html_report(data: ReportData) -> str:
     panel_costs = (
         "<section id='costs' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block'>"
-        "<h2>Estimated FX conversion costs (0.5% assumption)</h2>"
+        "<h2>FX conversion costs</h2>"
         f"<div id='live-conversion'>{_conversion_summary_section(data.conversion_stats, data.conversion_losses)}</div>"
         "</div>"
         "<div class='panel-block'>"
-        "<h2>FX attribution: investment and currency</h2>"
+        "<h2>Return attribution</h2>"
         f"<div id='live-attribution'>{_attribution_section(data.attribution)}</div>"
         "</div>"
         "<div class='panel-block'>"
-        "<h2>Dividends and interest</h2>"
+        "<h2>Dividends &amp; interest</h2>"
         f"<div id='live-income'>{_income_table(data.income)}</div>"
         "</div>"
         "</section>"
@@ -7062,85 +6994,50 @@ def render_html_report(data: ReportData) -> str:
     panel_ai = _ai_section_html(data, ai_status)
 
     open_cnt = int(holdings_struct.get("open_positions_count") or 0)
+    dep_cnt = len(_ensure_deposit_ops(data))
     pit_years_cnt = len(_ensure_pit38(data).by_year)
-    radar_cnt = len((radar_data or {}).get("holdings") or [])
-    nav_previews: dict[str, dict[str, object]] = {
+    nav_previews: dict[str, dict[str, str]] = {
         "overview": {
-            "title": "Portfolio Overview",
-            "badge": f"{data.measures.period_days} days",
+            "stat": f"{data.measures.period_days}d",
+            "hint": "NAV · Risk\nMonthly TWR",
             "accent": "#4f46e5",
-            "badge_bg": "#eef2ff",
-            "items": [
-                "Headline KPIs: Portfolio NAV, Profit/Loss, ROI, MWR & TWR",
-                "Interactive NAV vs. Net Contributions timeline",
-                "Risk profile drawer & monthly TWR returns heatmap",
-            ],
+            "bg": "#eef2ff",
         },
         "deposits": {
-            "title": "Deposit Analytics",
-            "badge": "Cash flows",
+            "stat": f"{dep_cnt} ops",
+            "hint": "Deposits\nTop months",
             "accent": "#059669",
-            "badge_bg": "#ecfdf5",
-            "items": [
-                "External deposits vs. withdrawals (excluding internal transfers)",
-                "Interactive year, month & grouping filters",
-                "Monthly deposit histogram & Top 10 funding months",
-            ],
+            "bg": "#ecfdf5",
         },
         "benchmarks": {
-            "title": "Benchmarks Comparison",
-            "badge": "4+ indices",
+            "stat": "4+ idx",
+            "hint": "S&P · NQ\nCustom vs",
             "accent": "#0284c7",
-            "badge_bg": "#e0f2fe",
-            "items": [
-                "Deposit-matched S&P 500, NASDAQ-100, MSCI World & WIG20",
-                "Add any custom Yahoo Finance stock, ETF, or crypto ticker",
-                "Toggle series visibility & export comparison CSV",
-            ],
+            "bg": "#e0f2fe",
         },
         "holdings": {
-            "title": "Holdings & Market Radar",
-            "badge": f"{open_cnt} open",
+            "stat": f"{open_cnt} open",
+            "hint": "Weights\nRadar · P&L",
             "accent": "#d97706",
-            "badge_bg": "#fef3c7",
-            "items": [
-                f"Portfolio structure with exact {data.currency.upper()} amounts & % weights",
-                f"Earnings & Revisions Radar ({radar_cnt} holdings: targets, EPS rev & news)",
-                "Ranked Company P&L chart & filterable open/closed ledger",
-            ],
+            "bg": "#fef3c7",
         },
         "costs": {
-            "title": "FX, Costs & Income",
-            "badge": "PLN · USD · EUR",
+            "stat": "FX · Div",
+            "hint": "Fees · Gain\nIncome",
             "accent": "#0d9488",
-            "badge_bg": "#ccfbf1",
-            "items": [
-                "Estimated 0.5% FX conversion fee breakdown",
-                "Return attribution: pure price gain vs. currency impact",
-                "Dividends & interest income summary by currency",
-            ],
+            "bg": "#ccfbf1",
         },
         "pit38": {
-            "title": "Polish PIT-38 Tax Estimate",
-            "badge": f"{pit_years_cnt} tax yrs" if pit_years_cnt else "FIFO D−1",
+            "stat": f"{pit_years_cnt} yrs" if pit_years_cnt else "FIFO",
+            "hint": "PIT-38\nTax · WHT",
             "accent": "#e11d48",
-            "badge_bg": "#ffe4e6",
-            "items": [
-                "Section C capital gains (FIFO lot matching, NBP D−1 FX)",
-                "Foreign dividends & 19% withholding tax credit",
-                "Year selector & one-click PIT-38 CSV export",
-            ],
+            "bg": "#ffe4e6",
         },
         "ai": {
-            "title": "Portfolio AI Insights",
-            "badge": "Gemini API",
+            "stat": "Gemini",
+            "hint": "AI Chat\nNews · Ideas",
             "accent": "#7c3aed",
-            "badge_bg": "#f5f3ff",
-            "items": [
-                "Interactive AI Financial Advisor chat (Gemini 4 Hydrogen)",
-                "Grounded in your holdings, risks & Yahoo + Finnhub news",
-                "Ready-to-click strategy, news & risk audit prompts",
-            ],
+            "bg": "#f5f3ff",
         },
     }
 
@@ -7180,7 +7077,7 @@ def render_html_report(data: ReportData) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XTB Portfolio Report – {data.measures.as_of}</title>
+<title>Stock Portfolio Tracker – {data.measures.as_of}</title>
 <script>{_plotly_bundle()}</script>
 <script>
 window.MathJax = {{
@@ -7211,7 +7108,7 @@ window.MathJax = {{
           <polyline points="15 7 21 7 21 13"></polyline>
         </svg>
       </span>
-      <h1>XTB Portfolio Report</h1>
+      <h1>Stock Portfolio Tracker</h1>
     </div>
     <div class="hero-meta">
       <span>Accounts: <b>{account_ids}</b></span>
@@ -7319,11 +7216,11 @@ def generate_report(
     try:
         csv_files = discover_export_files(data_dir)
     except ValueError as exc:
-        from xtb_analyzer.parser import describe_export_discovery
+        from stock_portfolio_tracker.parser import describe_export_discovery
 
         raise FileNotFoundError(str(exc) + "\n\n" + describe_export_discovery(data_dir)) from exc
     if not csv_files:
-        from xtb_analyzer.parser import describe_export_discovery
+        from stock_portfolio_tracker.parser import describe_export_discovery
 
         raise FileNotFoundError(
             f"No XTB exports found in {data_dir.resolve()}.\n" + describe_export_discovery(data_dir)

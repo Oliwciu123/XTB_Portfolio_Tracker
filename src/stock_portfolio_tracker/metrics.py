@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from xtb_analyzer.benchmark import NASDAQ100_TR_TICKER, SP500_TR_TICKER
-from xtb_analyzer.cash import build_cash_ledger, cash_summary
-from xtb_analyzer.flows import analyze_conversion_losses, conversion_summary
-from xtb_analyzer.models import Account
-from xtb_analyzer.prices import fetch_benchmark, warsaw_today
+from stock_portfolio_tracker.benchmark import NASDAQ100_TR_TICKER, SP500_TR_TICKER
+from stock_portfolio_tracker.cash import build_cash_ledger, cash_summary
+from stock_portfolio_tracker.flows import analyze_conversion_losses, conversion_summary
+from stock_portfolio_tracker.models import Account
+from stock_portfolio_tracker.prices import fetch_benchmark, warsaw_today
 
 
 @dataclass
@@ -161,9 +161,9 @@ def compute_metrics(
     if dep_col not in nav.columns:
         raise ValueError("NAV must include deposit columns. Run attach_deposits_to_nav() first.")
 
-    from xtb_analyzer.returns import twr_daily_returns
-    from xtb_analyzer.risk import _max_drawdown
-    from xtb_analyzer.risk import _sortino as risk_sortino
+    from stock_portfolio_tracker.returns import twr_daily_returns
+    from stock_portfolio_tracker.risk import _max_drawdown
+    from stock_portfolio_tracker.risk import _sortino as risk_sortino
 
     returns = twr_daily_returns(nav, currency)
     mdd, mdd_start, mdd_end = _max_drawdown(returns)
@@ -212,14 +212,14 @@ def compute_metrics(
 
 
 def drawdown_series(nav: pd.DataFrame, currency: str = "usd") -> pd.Series:
-    from xtb_analyzer.returns import twr_daily_returns
-    from xtb_analyzer.risk import drawdown_from_returns
+    from stock_portfolio_tracker.returns import twr_daily_returns
+    from stock_portfolio_tracker.risk import drawdown_from_returns
 
     return drawdown_from_returns(twr_daily_returns(nav, currency))
 
 
 def rolling_volatility(nav: pd.DataFrame, currency: str = "usd", window: int = 21) -> pd.Series:
-    from xtb_analyzer.returns import twr_daily_returns
+    from stock_portfolio_tracker.returns import twr_daily_returns
 
     return twr_daily_returns(nav, currency).rolling(window).std() * np.sqrt(252)
 
@@ -261,7 +261,7 @@ def company_pnl_summary(
     use_cache: bool = True,
 ) -> pd.DataFrame:
     """Compute realized, unrealized and total P&L for every company, sorted from highest profit to largest loss."""
-    from xtb_analyzer.fx import convert_value, fetch_fx_rates
+    from stock_portfolio_tracker.fx import convert_value, fetch_fx_rates
 
     target_curr = currency.upper()
     if fx_row is None:

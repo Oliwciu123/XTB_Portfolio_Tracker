@@ -8,9 +8,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import pandas as pd
 
-from xtb_analyzer.fx import fetch_fx_rates, fetch_nbp_currency_series
-from xtb_analyzer.models import Account, Transaction
-from xtb_analyzer.prices import warsaw_today
+from stock_portfolio_tracker.fx import fetch_fx_rates, fetch_nbp_currency_series
+from stock_portfolio_tracker.models import Account, Transaction
+from stock_portfolio_tracker.prices import warsaw_today
 
 PIT38_TAX_RATE = Decimal("0.19")
 CENT = Decimal("0.01")

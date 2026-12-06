@@ -9,9 +9,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from xtb_analyzer.definitions import FORMULA_TEX, INDICATOR_SUMMARY, METRIC_DEFINITIONS
-from xtb_analyzer.risk import TRADING_DAYS, _annualized_return, _max_drawdown, monthly_returns
-from xtb_analyzer.tax import Pit38YearSummary, _q2
+from stock_portfolio_tracker.definitions import FORMULA_TEX, INDICATOR_SUMMARY, METRIC_DEFINITIONS
+from stock_portfolio_tracker.risk import (
+    TRADING_DAYS,
+    _annualized_return,
+    _max_drawdown,
+    monthly_returns,
+)
+from stock_portfolio_tracker.tax import Pit38YearSummary, _q2
 
 PIT_KEYS = (
     "pit38_revenue",

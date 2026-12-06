@@ -14,10 +14,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_EXE = ROOT / "dist" / "XTBPortfolioAnalyzer" / "XTBPortfolioAnalyzer.exe"
-SOURCE_ICON = ROOT / "src" / "xtb_analyzer" / "assets" / "app.ico"
-SHORTCUT_NAME = "XTB Portfolio Tracker.lnk"
-DESCRIPTION = "XTB Portfolio Tracker — Interactive portfolio and PIT-38 report"
+DEFAULT_EXE = ROOT / "dist" / "StockPortfolioTracker" / "StockPortfolioTracker.exe"
+SOURCE_ICON = ROOT / "src" / "stock_portfolio_tracker" / "assets" / "app.ico"
+SHORTCUT_NAME = "Stock Portfolio Tracker.lnk"
+LEGACY_SHORTCUT_NAMES = ("XTB Portfolio Tracker.lnk",)
+DESCRIPTION = (
+    "Stock Portfolio Tracker — Interactive stock portfolio analytics, PIT-38 & AI insights"
+)
 
 
 def _ps_quote(text: str) -> str:
@@ -80,7 +83,7 @@ def create_shortcut(
 
     exe_path = exe_path.resolve()
     if not exe_path.is_file() and build_if_missing:
-        print("Local executable not found; building dist\\XTBPortfolioAnalyzer first...")
+        print("Local executable not found; building dist\\StockPortfolioTracker first...")
         subprocess.run(
             [
                 "uv",
@@ -112,6 +115,10 @@ def create_shortcut(
     target_desktop = (desktop_dir or resolve_windows_desktop()).resolve()
     target_desktop.mkdir(parents=True, exist_ok=True)
     shortcut_path = target_desktop / shortcut_name
+    for legacy_name in LEGACY_SHORTCUT_NAMES:
+        legacy_path = target_desktop / legacy_name
+        if legacy_path.is_file() and legacy_path != shortcut_path:
+            legacy_path.unlink(missing_ok=True)
 
     ps_script = build_powershell_shortcut_script(
         shortcut_path=shortcut_path,
@@ -132,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         "--exe",
         type=Path,
         default=DEFAULT_EXE,
-        help="Path to XTBPortfolioAnalyzer.exe (default: dist/XTBPortfolioAnalyzer/XTBPortfolioAnalyzer.exe)",
+        help="Path to StockPortfolioTracker.exe (default: dist/StockPortfolioTracker/StockPortfolioTracker.exe)",
     )
     parser.add_argument(
         "--desktop-dir",

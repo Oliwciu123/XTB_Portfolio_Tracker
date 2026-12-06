@@ -10,17 +10,17 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from xtb_analyzer.charts import plot_monthly_deposits
-from xtb_analyzer.definitions import METRIC_DEFINITIONS, definitions_json_map
-from xtb_analyzer.flows import (
+from stock_portfolio_tracker.charts import plot_monthly_deposits
+from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS, definitions_json_map
+from stock_portfolio_tracker.flows import (
     aggregate_deposits_monthly,
     extract_deposit_operations,
     filter_deposit_operations,
     top_deposit_months,
 )
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.models import Account, Transaction
-from xtb_analyzer.report import generate_report
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.models import Account, Transaction
+from stock_portfolio_tracker.report import generate_report
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -186,21 +186,21 @@ def test_windows_shortcut_powershell_command_builder(tmp_path: Path):
     spec.loader.exec_module(mod)
 
     ps = mod.build_powershell_shortcut_script(
-        shortcut_path=tmp_path / "Oliwier's Desktop" / "XTB Portfolio Analyzer.lnk",
-        exe_path=tmp_path / "dist" / "XTBPortfolioAnalyzer" / "XTBPortfolioAnalyzer.exe",
-        working_dir=tmp_path / "dist" / "XTBPortfolioAnalyzer",
-        icon_path=tmp_path / "dist" / "XTBPortfolioAnalyzer" / "app.ico",
+        shortcut_path=tmp_path / "Oliwier's Desktop" / "Stock Portfolio Tracker.lnk",
+        exe_path=tmp_path / "dist" / "StockPortfolioTracker" / "StockPortfolioTracker.exe",
+        working_dir=tmp_path / "dist" / "StockPortfolioTracker",
+        icon_path=tmp_path / "dist" / "StockPortfolioTracker" / "app.ico",
     )
     assert "WScript.Shell" in ps
     assert "Oliwier''s Desktop" in ps
     assert "app.ico,0" in ps
-    assert "XTBPortfolioAnalyzer.exe" in ps
+    assert "StockPortfolioTracker.exe" in ps
 
 
 def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_path: Path):
     """Self-contained HTML includes v1.2.0 sections, Warsaw time, 5s polling, and clean chrome."""
-    from xtb_analyzer.parser import discover_export_files, load_accounts
-    from xtb_analyzer.report import build_live_payload, collect_report_data
+    from stock_portfolio_tracker.parser import discover_export_files, load_accounts
+    from stock_portfolio_tracker.report import build_live_payload, collect_report_data
 
     market = MarketData.from_examples(EXAMPLES)
     accounts = load_accounts(discover_export_files(EXAMPLES))
@@ -242,9 +242,11 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "id='holdings-structure-panel'" in html
     assert "id='holdings-radar-panel'" in html
     assert "id='ai-stress-panel'" not in html
+    assert "id='ai-quota-pill'" not in html
+    assert "eff. holdings" not in html
     assert "Portfolio AI Insights" in html
     assert "id='indicator-guide'" in html
-    assert "XTB Portfolio Tracker v2.0.0" in html
+    assert "Stock Portfolio Tracker v2.1.0" in html
     assert not re.search(r"""<script[^>]+src=['"]https?:""", html)
     assert not re.search(r"""<link[^>]+href=['"]https?:""", html)
 
@@ -494,12 +496,15 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert "-712.72 PLN" in cards_2024
         assert "35.82 PLN" in cards_2024
 
-        # 4. Interactive navigation hover preview + restructured Holdings (amounts/% + Radar)
+        # 4. Compact circular nav hover preview + slim Holdings (amounts/% + Radar, no HHI)
         holdings_tab = page.locator('.nav-cloud[data-target="holdings"]')
         holdings_tab.hover()
         nav_preview = page.locator("#nav-hover-preview")
         assert nav_preview.is_visible()
-        assert "Holdings & Market Radar" in nav_preview.inner_text()
+        assert "open" in nav_preview.inner_text()
+        assert nav_preview.locator("ul").count() == 0
+        circle_style = nav_preview.evaluate("el => getComputedStyle(el).borderRadius")
+        assert circle_style == "50%"
         holdings_tab.click()
         assert nav_preview.is_hidden()
         assert page.locator("#holdings").is_visible()
@@ -508,20 +513,31 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert page.locator("#chart-sector").count() == 0
         struct_txt = page.locator("#holdings-structure-panel").inner_text()
         assert "PLN" in struct_txt
-        assert "% eq" in struct_txt
-        assert "Open holdings breakdown" in struct_txt
+        assert "%" in struct_txt
+        assert "Open holdings" in struct_txt
+        assert "eff. holdings" not in struct_txt
+        assert "HHI" not in struct_txt
+        assert "Top-3 concentration" not in struct_txt
         assert page.locator("#holdings-radar-panel #radar-table tbody tr").count() >= 1
         assert page.locator("#holdings-radar-panel #radar-news-wrap .radar-news-item").count() >= 1
 
-        # 5. Portfolio AI Insights tab: pure Advisor Chat studio (no Stress Test, no Radar)
+        # Deduplicated FX attribution: 2 cards only (Investment gain + FX gain, no duplicate Total gain)
+        page.locator('[data-target="costs"]').click()
+        assert page.locator("#live-attribution .stat-grid.attribution .stat").count() == 2
+
+        # 5. Portfolio AI Insights tab: colorful advisor chat studio (no Stress Test, no Radar, no 0/20 pill)
         ai_tab = page.locator('.nav-cloud[data-target="ai"]')
         assert "Portfolio AI Insights" in ai_tab.inner_text()
         ai_tab.click()
         assert page.locator("#ai").is_visible()
         assert page.locator("#ai-stress-panel").count() == 0
         assert page.locator("#ai #radar-table").count() == 0
+        assert page.locator("#ai-quota-pill").count() == 0
+        assert page.locator("#ai-chat-panel .ai-ctrl-frame").count() == 2
         assert page.locator("#ai-starter-prompts .ai-starter-card").count() == 6
+        assert page.locator("#ai-starter-prompts .ai-starter-desc").count() == 0
         assert page.locator("#ai-chat-thread .ai-chat-msg.is-assistant").count() >= 1
+        assert page.locator("#ai-chat-thread .ai-sec-block").count() >= 3
         assert "Concrete Ideas to Consider" in page.locator("#ai-chat-thread").inner_text()
 
         # Language toggle switches starter prompt cards to Polish

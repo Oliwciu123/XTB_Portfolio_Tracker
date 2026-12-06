@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller build specification for the Windows and macOS desktop app.
-# Windows:  build_windows.bat -> dist\XTBPortfolioAnalyzer\
-# macOS:    python packaging/build_release.py -> dist/XTBPortfolioAnalyzer.app
+# Windows:  build_windows.bat -> dist\StockPortfolioTracker\
+# macOS:    python packaging/build_release.py -> dist/StockPortfolioTracker.app
 
 import sys
 from pathlib import Path
@@ -11,13 +11,13 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 block_cipher = None
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
-ASSETS = SRC / "xtb_analyzer" / "assets"
+ASSETS = SRC / "stock_portfolio_tracker" / "assets"
 
 datas = [
-    (str(ASSETS / "app.ico"), "xtb_analyzer/assets"),
-    (str(ASSETS / "app.png"), "xtb_analyzer/assets"),
-    (str(ASSETS / "app.icns"), "xtb_analyzer/assets"),
-    (str(ASSETS / "mathjax" / "tex-svg.js"), "xtb_analyzer/assets/mathjax"),
+    (str(ASSETS / "app.ico"), "stock_portfolio_tracker/assets"),
+    (str(ASSETS / "app.png"), "stock_portfolio_tracker/assets"),
+    (str(ASSETS / "app.icns"), "stock_portfolio_tracker/assets"),
+    (str(ASSETS / "mathjax" / "tex-svg.js"), "stock_portfolio_tracker/assets/mathjax"),
 ]
 # Explicitly bundle only the fictional demo, never the private data/ directory.
 datas += [
@@ -138,7 +138,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="XTBPortfolioAnalyzer",
+    name="StockPortfolioTracker",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -160,13 +160,13 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="XTBPortfolioAnalyzer",
+    name="StockPortfolioTracker",
 )
 
 if sys.platform == "darwin":
     app = BUNDLE(
         coll,
-        name="XTBPortfolioAnalyzer.app",
+        name="StockPortfolioTracker.app",
         icon=app_icon,
-        bundle_identifier="io.github.oliwciu123.xtbportfolioanalyzer",
+        bundle_identifier="io.github.oliwciu123.stockportfoliotracker",
     )

@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from xtb_analyzer.comment_parser import parse_trade_comment
+from stock_portfolio_tracker.comment_parser import parse_trade_comment
 
 
 def test_german_decimal_price_in_comment():
@@ -35,8 +35,8 @@ def test_comment_with_ticker_before_size():
 def test_ticker_in_comment_opens_and_closes_position(tmp_path):
     from pathlib import Path
 
-    from xtb_analyzer.parser import load_csv
-    from xtb_analyzer.positions import build_positions
+    from stock_portfolio_tracker.parser import load_csv
+    from stock_portfolio_tracker.positions import build_positions
 
     body = """Account number;11111111
 Cash Operations
@@ -62,8 +62,8 @@ Stock purchase;Example;;STOCK;2025-12-02 10:00:00;-21,00;3;OPEN BUY APP.US 2 @ 1
 def test_pln_conversion_counts_amount_as_pln_deposit():
     from datetime import datetime
 
-    from xtb_analyzer.flows import extract_deposits
-    from xtb_analyzer.models import Account, Transaction
+    from stock_portfolio_tracker.flows import extract_deposits
+    from stock_portfolio_tracker.models import Account, Transaction
 
     account = Account(
         account_id="33333333",
@@ -86,7 +86,7 @@ def test_pln_conversion_counts_amount_as_pln_deposit():
     assert deposits[0].currency == "PLN"
     assert deposits[0].pln_spent == Decimal("1000.00")
 
-    from xtb_analyzer.cash import build_cash_ledger
+    from stock_portfolio_tracker.cash import build_cash_ledger
 
     ledger = build_cash_ledger([account])
     assert ledger.deposits_pln == Decimal("1000.00")

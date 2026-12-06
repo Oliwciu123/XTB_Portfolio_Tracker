@@ -19,8 +19,8 @@ from pathlib import Path
 from PIL import Image, ImageStat
 from playwright.sync_api import Page, sync_playwright
 
-from xtb_analyzer.market_data import MarketData
-from xtb_analyzer.report import generate_report
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.report import generate_report
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "docs" / "images"
@@ -350,7 +350,11 @@ def capture_native(demo: bool, executable: Path | None = None) -> None:
     name = "desktop-dashboard" if demo else "desktop-start"
     ready = ROOT / "output" / "demo" / (name + "-ready.json")
     ready.unlink(missing_ok=True)
-    command = [str(executable)] if executable else [sys.executable, "-m", "xtb_analyzer.desktop"]
+    command = (
+        [str(executable)]
+        if executable
+        else [sys.executable, "-m", "stock_portfolio_tracker.desktop"]
+    )
     command += [
         "--width",
         "1616",
@@ -388,7 +392,7 @@ def capture_native(demo: bool, executable: Path | None = None) -> None:
                 if pid.value == proof["pid"] and user32.IsWindowVisible(hwnd):
                     title = ctypes.create_unicode_buffer(256)
                     user32.GetWindowTextW(hwnd, title, 256)
-                    if title.value.startswith("XTB Portfolio"):
+                    if title.value.startswith("Stock Portfolio"):
                         handles.append(hwnd)
                 return True
 

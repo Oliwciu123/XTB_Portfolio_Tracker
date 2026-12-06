@@ -8,8 +8,8 @@ from decimal import Decimal
 import pandas as pd
 import pytest
 
-from xtb_analyzer.models import Account, Transaction
-from xtb_analyzer.tax import (
+from stock_portfolio_tracker.models import Account, Transaction
+from stock_portfolio_tracker.tax import (
     compute_pit38_report,
     compute_trade_stats,
     lookup_nbp_d_minus_1_rate,
@@ -457,7 +457,7 @@ def test_split_on_first_purchase_day_does_not_double_split_post_split_lot():
 
 def test_early_january_fx_cache_requires_prior_year_d_minus_1_lookback(tmp_path, monkeypatch):
     """Regression: cache starting on Jan 2 must refresh to fetch Dec 29 D-1 NBP rate."""
-    from xtb_analyzer import fx as fx_mod
+    from stock_portfolio_tracker import fx as fx_mod
 
     monkeypatch.setattr(fx_mod, "CACHE_DIR", tmp_path)
     stale_cache = pd.DataFrame(
@@ -485,8 +485,8 @@ def test_early_january_fx_cache_requires_prior_year_d_minus_1_lookback(tmp_path,
 
 def test_eurozone_xtb_suffixes_and_direct_pln_cash_ledger():
     """Verify Eurozone XTB ticker mappings and direct PLN bank deposits in CashLedger."""
-    from xtb_analyzer.cash import build_cash_ledger
-    from xtb_analyzer.prices import xtb_to_yahoo
+    from stock_portfolio_tracker.cash import build_cash_ledger
+    from stock_portfolio_tracker.prices import xtb_to_yahoo
 
     assert xtb_to_yahoo("ASML.NL") == "ASML.AS"
     assert xtb_to_yahoo("MC.FR") == "MC.PA"

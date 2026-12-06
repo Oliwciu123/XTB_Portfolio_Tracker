@@ -13,7 +13,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ROOT / "src" / "xtb_analyzer" / "assets"
+ASSETS = ROOT / "src" / "stock_portfolio_tracker" / "assets"
 ICO_SIZES = (16, 32, 48, 64, 128, 256)
 PNG_SIZES = (16, 32, 48, 64, 128, 256, 512, 1024)
 
