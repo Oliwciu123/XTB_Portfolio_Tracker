@@ -237,12 +237,14 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "__PIT38_JSON__" not in html
     assert "__AI_CONTEXT_JSON__" not in html
     assert "__AI_RADAR_JSON__" not in html
-    assert "__STRESS_DATA_JSON__" not in html
+    assert "__NAV_PREVIEWS_JSON__" not in html
     assert "id='ai'" in html
-    assert "id='ai-radar-panel'" in html
-    assert "id='ai-stress-panel'" in html
+    assert "id='holdings-structure-panel'" in html
+    assert "id='holdings-radar-panel'" in html
+    assert "id='ai-stress-panel'" not in html
+    assert "Portfolio AI Insights" in html
     assert "id='indicator-guide'" in html
-    assert "XTB Portfolio Tracker v1.6.0" in html
+    assert "XTB Portfolio Tracker v2.0.0" in html
     assert not re.search(r"""<script[^>]+src=['"]https?:""", html)
     assert not re.search(r"""<link[^>]+href=['"]https?:""", html)
 
@@ -265,7 +267,7 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(report_path.resolve().as_uri())
         page.wait_for_function(
-            "() => [...document.querySelectorAll('.js-plotly-plot')].length === 8"
+            "() => [...document.querySelectorAll('.js-plotly-plot')].length === 5"
         )
 
         # 0. Click-to-activate chart wheel zoom: off by default, on after click, off on Escape
@@ -378,9 +380,6 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
             ("chart-deposits", "deposits"),
             ("chart-benchmark", "benchmarks"),
             ("chart-pnl", "holdings"),
-            ("chart-holdings", "holdings"),
-            ("chart-currency", "holdings"),
-            ("chart-sector", "holdings"),
         ):
             assert_single_hover(plot_id, section)
         # Verify hover coordinate accuracy at the exact left & right boundaries (no margin offset).
@@ -495,36 +494,40 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert "-712.72 PLN" in cards_2024
         assert "35.82 PLN" in cards_2024
 
-        # 4. AI Portfolio Insights tab: single-column summary, Radar, What-If Stress Test & BYOK drawer
-        page.locator('[data-target="ai"]').click()
+        # 4. Interactive navigation hover preview + restructured Holdings (amounts/% + Radar)
+        holdings_tab = page.locator('.nav-cloud[data-target="holdings"]')
+        holdings_tab.hover()
+        nav_preview = page.locator("#nav-hover-preview")
+        assert nav_preview.is_visible()
+        assert "Holdings & Market Radar" in nav_preview.inner_text()
+        holdings_tab.click()
+        assert nav_preview.is_hidden()
+        assert page.locator("#holdings").is_visible()
+        assert page.locator("#chart-holdings").count() == 0
+        assert page.locator("#chart-currency").count() == 0
+        assert page.locator("#chart-sector").count() == 0
+        struct_txt = page.locator("#holdings-structure-panel").inner_text()
+        assert "PLN" in struct_txt
+        assert "% eq" in struct_txt
+        assert "Open holdings breakdown" in struct_txt
+        assert page.locator("#holdings-radar-panel #radar-table tbody tr").count() >= 1
+        assert page.locator("#holdings-radar-panel #radar-news-wrap .radar-news-item").count() >= 1
+
+        # 5. Portfolio AI Insights tab: pure Advisor Chat studio (no Stress Test, no Radar)
+        ai_tab = page.locator('.nav-cloud[data-target="ai"]')
+        assert "Portfolio AI Insights" in ai_tab.inner_text()
+        ai_tab.click()
         assert page.locator("#ai").is_visible()
-        ai_panel_txt = page.locator("#ai").inner_text()
-        assert "GPW / WIG overlap" not in ai_panel_txt
-        assert "Foreign currency share" not in ai_panel_txt
-        assert "Allocation vs. WIG Index" not in ai_panel_txt
-        ai_txt = page.locator("#ai-analysis-output").inner_text()
-        assert "Portfolio Structure" in ai_txt
-        assert "Key Strengths" in ai_txt
-        assert "Weaknesses & Risks" in ai_txt
-        assert "Earnings, Analyst Targets & News" in ai_txt
+        assert page.locator("#ai-stress-panel").count() == 0
+        assert page.locator("#ai #radar-table").count() == 0
+        assert page.locator("#ai-starter-prompts .ai-starter-card").count() == 6
+        assert page.locator("#ai-chat-thread .ai-chat-msg.is-assistant").count() >= 1
+        assert "Concrete Ideas to Consider" in page.locator("#ai-chat-thread").inner_text()
 
-        # Radar table & headlines render cleanly
-        assert page.locator("#radar-table tbody tr").count() >= 1
-        assert page.locator("#radar-news-wrap .radar-news-item").count() >= 1
-
-        # Interactive What-If Stress Test updates NAV & impact live on preset click and resets cleanly
-        baseline_nav = page.locator("#stress-projected-nav").inner_text()
-        page.locator('[data-stress-preset="correction"]').click()
-        stressed_nav = page.locator("#stress-projected-nav").inner_text()
-        assert stressed_nav != baseline_nav
-        assert (
-            "-" in page.locator("#stress-impact-val").inner_text()
-            or "−" in page.locator("#stress-impact-val").inner_text()
-        )
-        assert "stat-neg" in (page.locator("#stress-impact-card").get_attribute("class") or "")
-        assert page.locator("#stress-breakdown-table tbody tr").count() >= 1
-        page.locator("#stress-reset-btn").click()
-        assert page.locator("#stress-projected-nav").inner_text() == baseline_nav
+        # Language toggle switches starter prompt cards to Polish
+        page.select_option("#ai-lang-select", "pl")
+        assert "Podsumowanie portfela" in page.locator("#ai-starter-prompts").inner_text()
+        page.select_option("#ai-lang-select", "en")
 
         # BYOK drawer holds both Google AI Studio & optional Finnhub inputs
         assert page.locator("#ai-settings-drawer").is_hidden()

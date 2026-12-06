@@ -43,7 +43,7 @@ def settled(page: Page) -> None:
     page.wait_for_function(
         """() => {
             const plots = [...document.querySelectorAll('.js-plotly-plot')];
-            return plots.length === 8 && plots.every(p => p._fullLayout && p.calcdata);
+            return plots.length === 5 && plots.every(p => p._fullLayout && p.calcdata);
         }"""
     )
     page.evaluate(
@@ -76,9 +76,6 @@ _HOVER_SECTION = {
     "chart-deposits": "deposits",
     "chart-benchmark": "benchmarks",
     "chart-pnl": "holdings",
-    "chart-holdings": "holdings",
-    "chart-currency": "holdings",
-    "chart-sector": "holdings",
 }
 
 
@@ -177,7 +174,7 @@ def capture_report(
         settled(page)
         page.locator("#live-status-text").get_by_text("Offline synthetic demo").wait_for()
         assert page.evaluate(
-            """() => ['chart-monthly', 'chart-pnl', 'chart-holdings'].every(id => {
+            """() => ['chart-monthly', 'chart-pnl'].every(id => {
                 const plot = document.getElementById(id);
                 return !plot.layout.dragmode && !plot._context.scrollZoom;
             })"""
@@ -218,17 +215,19 @@ def capture_report(
             path=IMAGES / "returns-benchmarks.png", animations="disabled"
         )
         section(page, "holdings")
+        page.mouse.move(2, 2)
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+        page.screenshot(path=IMAGES / "report-holdings.png", animations="disabled")
+        page.evaluate(
+            "document.getElementById('holdings-radar-panel').scrollIntoView({block: 'start', behavior: 'instant'})"
+        )
+        page.wait_for_timeout(150)
+        page.screenshot(path=IMAGES / "ai-radar.png", animations="disabled")
         page.locator("#live-company-pnl").screenshot(
             path=IMAGES / "holdings-table.png", animations="disabled"
         )
         page.locator(".chart").filter(has=page.locator("#chart-pnl")).screenshot(
             path=IMAGES / "company-pnl.png", animations="disabled"
-        )
-        page.locator(".panel-block").filter(has=page.locator("#chart-holdings")).screenshot(
-            path=IMAGES / "allocation.png", animations="disabled"
-        )
-        page.locator(".panel-block").filter(has=page.locator("#live-company-pnl")).screenshot(
-            path=IMAGES / "report-holdings.png", animations="disabled"
         )
         section(page, "costs")
         page.locator(".panel-block").filter(has=page.locator("#live-attribution")).screenshot(
@@ -236,37 +235,22 @@ def capture_report(
         )
         section(page, "deposits")
         page.mouse.move(2, 2)
-        page.evaluate("window.scrollTo(0, 0)")
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
         page.screenshot(path=IMAGES / "deposits.png", animations="disabled")
         section(page, "pit38")
         page.mouse.move(2, 2)
-        page.evaluate("window.scrollTo(0, 0)")
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
         page.screenshot(path=IMAGES / "pit38.png", animations="disabled")
         section(page, "ai")
         page.mouse.move(2, 2)
         page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
         page.screenshot(path=IMAGES / "ai-insights.png", animations="disabled")
-        page.evaluate(
-            "document.getElementById('ai-radar-panel').scrollIntoView({block: 'start', behavior: 'instant'})"
-        )
-        page.wait_for_timeout(150)
-        page.screenshot(path=IMAGES / "ai-radar.png", animations="disabled")
-        page.locator('[data-stress-preset="tech_selloff"]').click()
-        page.evaluate(
-            "document.getElementById('ai-stress-panel').scrollIntoView({block: 'start', behavior: 'instant'})"
-        )
-        page.wait_for_timeout(150)
-        page.screenshot(path=IMAGES / "ai-stress.png", animations="disabled")
-        page.locator("#stress-reset-btn").click()
         for plot_id in (
             "chart-nav",
             "chart-deposits",
             "chart-monthly",
             "chart-benchmark",
             "chart-pnl",
-            "chart-holdings",
-            "chart-currency",
-            "chart-sector",
         ):
             show_custom_hover(page, plot_id)
         section(page, "overview")

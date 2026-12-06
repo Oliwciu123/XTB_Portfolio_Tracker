@@ -74,8 +74,8 @@ def test_guides_reconcile_with_dashboard_cards(tmp_path: Path):
         assert len(active) <= 1
 
 
-def test_version_is_1_6_0():
-    assert __version__ == "1.6.0"
+def test_version_is_2_0_0():
+    assert __version__ == "2.0.0"
 
 
 def test_app_icon_has_required_sizes():

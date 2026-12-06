@@ -4,7 +4,8 @@ Security model:
 - API keys are never hardcoded, never committed, and never written into generated HTML reports.
 - Keys are loaded only at runtime from explicit arguments, environment variables, local ``.env``,
   or user-local ``ai_config.json`` under ``app_writable_root()``.
-- Offline demo mode renders a deterministic structural preview with zero network calls.
+- Offline demo mode renders a deterministic chat preview with zero network calls.
+- Free-tier quota guardrails minimize token footprint and cap retries to protect RPM/TPM/RPD limits.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ AVAILABLE_GEMINI_MODELS: tuple[dict[str, str], ...] = (
     {
         "id": "gemini-4-hydrogen",
         "label": "Gemini 4 Hydrogen",
-        "badge": "Free tier · Recommended",
+        "badge": "Free tier · 20/day · Recommended",
     },
     {
         "id": "gemini-3.8-flash",
@@ -271,14 +272,6 @@ def _symbol_region(symbol: str) -> str:
     return "International"
 
 
-def _is_tech_growth_sector(sector: str) -> bool:
-    low = (sector or "").lower()
-    return any(
-        k in low
-        for k in ("tech", "semicond", "software", "communic", "internet", "ai", "cloud", "media")
-    )
-
-
 def _pct_opt(value: Any, digits: int = 2) -> float | None:
     if value is None:
         return None
@@ -303,123 +296,30 @@ def _round_opt(value: Any, digits: int = 2) -> float | None:
     return round(num, digits)
 
 
-def build_stress_test_data(data: ReportData) -> dict[str, Any]:
-    """Build client-side What-If Stress Test inputs directly from current holdings & cash."""
+def build_holdings_structure_data(data: ReportData) -> dict[str, Any]:
+    """Compute crisp portfolio composition with both percentages and exact currency amounts."""
     cur = data.currency.upper()
     cur_l = data.currency.lower()
     nav_df = data.nav
     latest_nav = float(nav_df[f"nav_{cur_l}"].iloc[-1]) if not nav_df.empty else 0.0
     latest_cash = float(nav_df[f"cash_{cur_l}"].iloc[-1]) if not nav_df.empty else 0.0
+    cash_pct = (latest_cash / latest_nav * 100.0) if latest_nav > 0 else 0.0
 
     val_col = f"market_value_{cur_l}"
     if val_col not in data.positions.columns and not data.positions.empty:
         val_col = "market_value_pln"
 
-    holdings: list[dict[str, Any]] = []
-    local_holdings_by_ccy: dict[str, float] = {"PLN": 0.0, "USD": 0.0, "EUR": 0.0}
-    holdings_total = 0.0
-
-    if not data.positions.empty:
-        grouped = (
-            data.positions.groupby("symbol", as_index=False)
-            .agg(
-                currency=("currency", "first"),
-                sector=("sector", "first")
-                if "sector" in data.positions.columns
-                else ("currency", lambda _: "Unknown"),
-                market_value_report=(val_col, "sum"),
-                market_value_local=("market_value", "sum"),
-            )
-            .sort_values("market_value_report", ascending=False)
-        )
-        for idx, (_, row) in enumerate(grouped.iterrows()):
-            mv_rep = float(row["market_value_report"])
-            mv_loc = float(row["market_value_local"])
-            pos_cur = str(row["currency"] or cur).upper()
-            sec = str(row["sector"] or "Unknown")
-            holdings_total += mv_rep
-            if pos_cur in local_holdings_by_ccy:
-                local_holdings_by_ccy[pos_cur] += mv_loc
-            holdings.append(
-                {
-                    "symbol": str(row["symbol"]),
-                    "sector": sec,
-                    "currency": pos_cur,
-                    "market_value": round(mv_rep, 2),
-                    "weight_nav_pct": round((mv_rep / latest_nav * 100.0), 2)
-                    if latest_nav > 0
-                    else 0.0,
-                    "is_tech_growth": _is_tech_growth_sector(sec),
-                    "is_top_holding": idx == 0,
-                }
-            )
-
-    # Compute cash breakdown by account currency in report currency so FX shocks affect foreign cash too.
-    cash_by_currency: dict[str, float] = {"PLN": 0.0, "USD": 0.0, "EUR": 0.0}
-    if not nav_df.empty and latest_cash > 0.0:
-        last_row = nav_df.iloc[-1]
-        nav_pln = float(last_row.get("nav_pln", 0.0) or 0.0)
-        nav_usd = float(last_row.get("nav_usd", 0.0) or 0.0)
-        nav_eur = float(last_row.get("nav_eur", 0.0) or 0.0)
-        # Implied conversion factor from each currency to report currency: nav_{cur} / nav_{ccy}
-        nav_map = {"PLN": nav_pln, "USD": nav_usd, "EUR": nav_eur}
-        target_nav = nav_map.get(cur, nav_pln)
-        raw_cash_rep: dict[str, float] = {}
-        for ccy in ("PLN", "USD", "EUR"):
-            local_col = f"local_{ccy.lower()}"
-            if local_col in nav_df.columns and nav_map[ccy] > 0 and target_nav > 0:
-                local_cash = max(
-                    0.0, float(last_row[local_col]) - local_holdings_by_ccy.get(ccy, 0.0)
-                )
-                rate_to_target = target_nav / nav_map[ccy]
-                raw_cash_rep[ccy] = local_cash * rate_to_target
-        raw_sum = sum(raw_cash_rep.values())
-        if raw_sum > 0:
-            scale = latest_cash / raw_sum
-            for ccy, amt in raw_cash_rep.items():
-                cash_by_currency[ccy] = round(amt * scale, 2)
-        else:
-            cash_by_currency[cur if cur in cash_by_currency else "PLN"] = round(latest_cash, 2)
-
-    return {
-        "currency": cur,
-        "total_nav": round(latest_nav, 2),
-        "holdings_total": round(holdings_total, 2),
-        "cash_total": round(latest_cash, 2),
-        "cash_by_currency": cash_by_currency,
-        "top_symbol": holdings[0]["symbol"] if holdings else "",
-        "holdings": holdings,
-    }
-
-
-def build_portfolio_ai_context(
-    data: ReportData, radar: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """Build a compact, anonymized JSON analytics snapshot from ``ReportData``."""
-    from xtb_analyzer.charts import BENCHMARK_META, prepare_return_comparison_data
-
-    cur = data.currency.upper()
-    cur_l = data.currency.lower()
-    nav_df = data.nav
-    latest_nav = float(nav_df[f"nav_{cur_l}"].iloc[-1]) if not nav_df.empty else 0.0
-    latest_cash = float(nav_df[f"cash_{cur_l}"].iloc[-1]) if not nav_df.empty else 0.0
-    cash_weight_pct = (latest_cash / latest_nav * 100.0) if latest_nav > 0 else 0.0
-
-    period_start = nav_df.index[0].strftime("%Y-%m-%d") if not nav_df.empty else ""
-    period_end = nav_df.index[-1].strftime("%Y-%m-%d") if not nav_df.empty else ""
-    period_days = int((nav_df.index[-1] - nav_df.index[0]).days) + 1 if not nav_df.empty else 0
-
-    holdings_list: list[dict[str, Any]] = []
-    sector_weights: dict[str, float] = {}
-    currency_weights: dict[str, float] = {}
-    region_weights: dict[str, float] = {}
-
-    val_col = f"market_value_{cur_l}"
     total_holdings_val = (
         float(data.positions[val_col].sum())
         if not data.positions.empty and val_col in data.positions.columns
         else 0.0
     )
+    invested_pct = (total_holdings_val / latest_nav * 100.0) if latest_nav > 0 else 0.0
+
+    holdings_list: list[dict[str, Any]] = []
+    sector_amounts: dict[str, float] = {}
+    region_amounts: dict[str, float] = {}
+    currency_amounts: dict[str, float] = {}
 
     if not data.positions.empty:
         grouped = (
@@ -438,10 +338,10 @@ def build_portfolio_ai_context(
         for _, row in grouped.iterrows():
             sym = str(row["symbol"])
             sec = str(row["sector"] or "Unknown")
-            pos_cur = str(row["currency"] or cur)
+            pos_cur = str(row["currency"] or cur).upper()
             mv_rep = float(row["market_value_report"])
-            w_pct = (mv_rep / latest_nav * 100.0) if latest_nav > 0 else 0.0
-            w_eq_pct = (mv_rep / total_holdings_val * 100.0) if total_holdings_val > 0 else 0.0
+            w_nav = (mv_rep / latest_nav * 100.0) if latest_nav > 0 else 0.0
+            w_eq = (mv_rep / total_holdings_val * 100.0) if total_holdings_val > 0 else 0.0
             cb = float(row["cost_basis_local"])
             mv_loc = float(row["market_value_local"])
             unr_pct = ((mv_loc - cb) / cb * 100.0) if cb > 0 else 0.0
@@ -453,35 +353,113 @@ def build_portfolio_ai_context(
                     "region": region,
                     "currency": pos_cur,
                     "sector": sec,
-                    "weight_of_nav_pct": round(w_pct, 2),
-                    "weight_of_equities_pct": round(w_eq_pct, 2),
                     "market_value": round(mv_rep, 2),
+                    "weight_of_nav_pct": round(w_nav, 2),
+                    "weight_of_equities_pct": round(w_eq, 2),
                     "unrealized_pnl_pct": round(unr_pct, 2),
                 }
             )
-            sector_weights[sec] = sector_weights.get(sec, 0.0) + w_eq_pct
-            currency_weights[pos_cur] = currency_weights.get(pos_cur, 0.0) + w_pct
-            region_weights[region] = region_weights.get(region, 0.0) + w_eq_pct
+            sector_amounts[sec] = sector_amounts.get(sec, 0.0) + mv_rep
+            region_amounts[region] = region_amounts.get(region, 0.0) + mv_rep
+            currency_amounts[pos_cur] = currency_amounts.get(pos_cur, 0.0) + mv_rep
 
-    if not nav_df.empty and latest_nav > 0 and latest_cash > 0:
-        cash_share = round(cash_weight_pct, 2)
-        if cash_share > 0.05:
-            currency_weights["Cash"] = cash_share
+    if latest_cash > 0.01:
+        currency_amounts["Cash"] = latest_cash
 
     eq_weights = [h["weight_of_equities_pct"] for h in holdings_list]
-    top1 = round(sum(eq_weights[:1]), 2)
-    top3 = round(sum(eq_weights[:3]), 2)
-    top5 = round(sum(eq_weights[:5]), 2)
+    top1_w = round(sum(eq_weights[:1]), 2)
+    top3_w = round(sum(eq_weights[:3]), 2)
+    top5_w = round(sum(eq_weights[:5]), 2)
+    top1_amt = round(sum(h["market_value"] for h in holdings_list[:1]), 2)
+    top3_amt = round(sum(h["market_value"] for h in holdings_list[:3]), 2)
+    top5_amt = round(sum(h["market_value"] for h in holdings_list[:5]), 2)
     hhi = round(sum(w * w for w in eq_weights), 1)
     effective_n = round(10000.0 / hhi, 2) if hhi > 0 else 0.0
-    if top3 >= 70 or len(holdings_list) <= 4:
+
+    if top3_w >= 70 or len(holdings_list) <= 4:
         conc_label = "Highly Concentrated"
-    elif top3 >= 45 or len(holdings_list) <= 8:
+    elif top3_w >= 45 or len(holdings_list) <= 8:
         conc_label = "Focused Conviction"
-    elif top3 >= 30:
+    elif top3_w >= 30:
         conc_label = "Moderately Diversified"
     else:
         conc_label = "Broadly Diversified"
+
+    closed_count = 0
+    if not data.company_pnl.empty and "status" in data.company_pnl.columns:
+        closed_count = int((data.company_pnl["status"] == "Closed").sum())
+
+    sectors = [
+        {
+            "name": name,
+            "amount": round(amt, 2),
+            "pct_equities": round((amt / total_holdings_val * 100.0), 2)
+            if total_holdings_val > 0
+            else 0.0,
+            "pct_nav": round((amt / latest_nav * 100.0), 2) if latest_nav > 0 else 0.0,
+        }
+        for name, amt in sorted(sector_amounts.items(), key=lambda x: -x[1])
+    ]
+    regions = [
+        {
+            "name": name,
+            "amount": round(amt, 2),
+            "pct_equities": round((amt / total_holdings_val * 100.0), 2)
+            if total_holdings_val > 0
+            else 0.0,
+            "pct_nav": round((amt / latest_nav * 100.0), 2) if latest_nav > 0 else 0.0,
+        }
+        for name, amt in sorted(region_amounts.items(), key=lambda x: -x[1])
+    ]
+    currencies = [
+        {
+            "name": name,
+            "amount": round(amt, 2),
+            "pct_nav": round((amt / latest_nav * 100.0), 2) if latest_nav > 0 else 0.0,
+        }
+        for name, amt in sorted(currency_amounts.items(), key=lambda x: -x[1])
+    ]
+
+    return {
+        "currency": cur,
+        "total_nav": round(latest_nav, 2),
+        "invested_value": round(total_holdings_val, 2),
+        "invested_pct": round(invested_pct, 2),
+        "cash_value": round(latest_cash, 2),
+        "cash_pct": round(cash_pct, 2),
+        "open_positions_count": len(holdings_list),
+        "closed_positions_count": closed_count,
+        "concentration_label": conc_label,
+        "top1_symbol": holdings_list[0]["symbol"] if holdings_list else "",
+        "top1_amount": top1_amt,
+        "top1_weight_pct": top1_w,
+        "top3_amount": top3_amt,
+        "top3_weight_pct": top3_w,
+        "top5_amount": top5_amt,
+        "top5_weight_pct": top5_w,
+        "hhi": hhi,
+        "effective_positions": effective_n,
+        "holdings": holdings_list,
+        "sectors": sectors,
+        "regions": regions,
+        "currencies": currencies,
+    }
+
+
+def build_portfolio_ai_context(
+    data: ReportData, radar: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Build a compact, anonymized JSON analytics snapshot from ``ReportData``."""
+    from xtb_analyzer.charts import BENCHMARK_META, prepare_return_comparison_data
+
+    cur = data.currency.upper()
+    cur_l = data.currency.lower()
+    nav_df = data.nav
+    period_start = nav_df.index[0].strftime("%Y-%m-%d") if not nav_df.empty else ""
+    period_end = nav_df.index[-1].strftime("%Y-%m-%d") if not nav_df.empty else ""
+    period_days = int((nav_df.index[-1] - nav_df.index[0]).days) + 1 if not nav_df.empty else 0
+
+    struct = build_holdings_structure_data(data)
 
     benchmarks_comparison: dict[str, float] = {}
     try:
@@ -491,10 +469,6 @@ def build_portfolio_ai_context(
             benchmarks_comparison[label] = round(float(ret), 2)
     except Exception:
         pass
-
-    closed_count = 0
-    if not data.company_pnl.empty and "status" in data.company_pnl.columns:
-        closed_count = int((data.company_pnl["status"] == "Closed").sum())
 
     effective_radar = radar if radar is not None else getattr(data, "radar", None)
     enrichment_summary = summarize_radar_for_ai(effective_radar)
@@ -512,7 +486,8 @@ def build_portfolio_ai_context(
             "days": period_days,
         },
         "valuation": {
-            "nav": round(latest_nav, 2),
+            "nav": struct["total_nav"],
+            "invested_value": struct["invested_value"],
             "gross_contributions": round(float(m.invested), 2),
             "withdrawals": round(float(m.withdrawn), 2),
             "net_contributions": round(float(m.invested - m.withdrawn), 2),
@@ -522,8 +497,8 @@ def build_portfolio_ai_context(
             "mwr_annualized_pct": _pct_opt(m.xirr),
             "twr_pct": _pct_opt(m.twr),
             "twr_annualized_pct": _pct_opt(m.twr_annualized),
-            "cash_value": round(latest_cash, 2),
-            "cash_weight_pct": round(cash_weight_pct, 2),
+            "cash_value": struct["cash_value"],
+            "cash_weight_pct": struct["cash_pct"],
         },
         "risk": {
             "max_drawdown_pct": _pct_opt(r.max_drawdown),
@@ -548,24 +523,20 @@ def build_portfolio_ai_context(
             ],
         },
         "structure": {
-            "open_positions_count": len(holdings_list),
-            "closed_positions_count": closed_count,
-            "concentration_label": conc_label,
-            "top1_weight_pct": top1,
-            "top3_weight_pct": top3,
-            "top5_weight_pct": top5,
-            "hhi": hhi,
-            "effective_positions": effective_n,
-            "holdings": holdings_list,
-            "sectors_pct": {
-                k: round(v, 2) for k, v in sorted(sector_weights.items(), key=lambda x: -x[1])
-            },
-            "regions_pct": {
-                k: round(v, 2) for k, v in sorted(region_weights.items(), key=lambda x: -x[1])
-            },
-            "currencies_pct": {
-                k: round(v, 2) for k, v in sorted(currency_weights.items(), key=lambda x: -x[1])
-            },
+            "open_positions_count": struct["open_positions_count"],
+            "closed_positions_count": struct["closed_positions_count"],
+            "concentration_label": struct["concentration_label"],
+            "top1_weight_pct": struct["top1_weight_pct"],
+            "top3_weight_pct": struct["top3_weight_pct"],
+            "top5_weight_pct": struct["top5_weight_pct"],
+            "hhi": struct["hhi"],
+            "effective_positions": struct["effective_positions"],
+            "holdings": struct["holdings"],
+            "sectors_pct": {s["name"]: s["pct_equities"] for s in struct["sectors"]},
+            "sectors_amount": {s["name"]: s["amount"] for s in struct["sectors"]},
+            "regions_pct": {reg["name"]: reg["pct_equities"] for reg in struct["regions"]},
+            "regions_amount": {reg["name"]: reg["amount"] for reg in struct["regions"]},
+            "currencies_pct": {c["name"]: c["pct_nav"] for c in struct["currencies"]},
         },
         "benchmarks_return_pct": benchmarks_comparison,
         "fx_attribution": {
@@ -577,194 +548,57 @@ def build_portfolio_ai_context(
     }
 
 
-def build_demo_ai_preview(context: dict[str, Any], language: str = "en") -> dict[str, Any]:
-    """Deterministic, zero-network structural brief shown in ``--demo`` mode."""
-    is_pl = str(language).lower().startswith("pl")
+def build_demo_chat_sample(context: dict[str, Any]) -> list[dict[str, str]]:
+    """Deterministic offline sample conversation shown in ``--demo`` mode."""
     val = context["valuation"]
     risk = context["risk"]
     st = context["structure"]
     cur = context["report_currency"]
     ext = context.get("external_enrichment") or {}
-    ext_summary = ext.get("summary") or {}
-    ext_holdings = ext.get("holdings_radar") or []
-
-    top_holdings = st["holdings"][:3]
-    top_names = ", ".join(
-        f"{h['symbol']} ({h['weight_of_equities_pct']:.1f}%)" for h in top_holdings
-    ) or ("Brak otwartych pozycji" if is_pl else "No open equity holdings")
-    top_sectors = list(st["sectors_pct"].items())[:3]
-    sector_str = ", ".join(f"{name} ({w:.1f}%)" for name, w in top_sectors) or (
-        "Niesklasyfikowany" if is_pl else "Unclassified"
+    ext_sum = ext.get("summary") or {}
+    top3 = st["holdings"][:3]
+    top_str = ", ".join(
+        f"{h['symbol']} ({h['market_value']:,.0f} {cur}, {h['weight_of_equities_pct']:.1f}%)"
+        for h in top3
     )
-    roi = val.get("roi_pct")
-    roi_str = f"{roi:+.2f}%" if roi is not None else "n/a"
+    top_sec = next(iter(st["sectors_pct"].items()), ("Equities", 0.0))
+    w_up = ext_sum.get("weighted_target_upside_pct")
+    up30 = int(ext_sum.get("eps_revisions_30d_up") or 0)
+    dn30 = int(ext_sum.get("eps_revisions_30d_down") or 0)
+    nxt = ext_sum.get("next_earnings") or {}
     mdd = risk.get("max_drawdown_pct")
-    mdd_str = f"{mdd:.2f}%" if mdd is not None else "n/a"
     vol = risk.get("volatility_annual_pct")
-    vol_str = f"{vol:.1f}%" if vol is not None else "n/a"
 
-    w_upside = ext_summary.get("weighted_target_upside_pct")
-    up30 = int(ext_summary.get("eps_revisions_30d_up") or 0)
-    dn30 = int(ext_summary.get("eps_revisions_30d_down") or 0)
-    nxt = ext_summary.get("next_earnings") or {}
-    radar_highlights: list[str] = []
-    for rh in ext_holdings[:3]:
-        sym = rh.get("symbol", "")
-        up = rh.get("target_upside_pct")
-        cons = rh.get("consensus", "")
-        u30 = rh.get("eps_rev_up_30d")
-        d30 = rh.get("eps_rev_down_30d")
-        ed = rh.get("next_earnings_date")
-        if up is not None:
-            if is_pl:
-                rev_txt = f", rewizje EPS 30d: +{u30}/-{d30}" if u30 is not None else ""
-                ed_txt = f", najbliższe wyniki: {ed}" if ed else ""
-                radar_highlights.append(
-                    f"{sym}: średnia cena docelowa daje potencjał {up:+.1f}% ({cons}){rev_txt}{ed_txt}."
-                )
-            else:
-                rev_txt = f", 30d EPS revisions +{u30}/-{d30}" if u30 is not None else ""
-                ed_txt = f", next earnings {ed}" if ed else ""
-                radar_highlights.append(
-                    f"{sym}: mean analyst target implies {up:+.1f}% upside ({cons}){rev_txt}{ed_txt}."
-                )
-
-    if is_pl:
-        return {
-            "mode": "demo_preview",
-            "model": DEFAULT_GEMINI_MODEL,
-            "language": "pl",
-            "portfolio_archetype": "Skoncentrowany portfel akcyjny (podgląd demo)",
-            "risk_profile": "Podwyższona zmienność"
-            if (vol or 0) >= 22
-            else "Umiarkowany profil wzrostowy",
-            "executive_summary": (
-                f"Portfel demonstracyjny obejmuje {st['open_positions_count']} otwartych pozycji o łącznej "
-                f"wartości {val['nav']:,.2f} {cur} (gotówka: {val['cash_weight_pct']:.1f}%) i osiągnął "
-                f"skumulowaną stopę zwrotu ROI {roi_str} w okresie {context['period']['days']} dni. "
-                f"Trzy największe pozycje ({top_names}) odpowiadają za {st['top3_weight_pct']:.1f}% części akcyjnej."
-            ),
-            "portfolio_structure": {
-                "headline": (
-                    f"{st['open_positions_count']} otwartych pozycji · "
-                    f"Udział TOP 3: {st['top3_weight_pct']:.1f}% · "
-                    f"Efektywna liczba pozycji: {st['effective_positions']:.1f}"
-                ),
-                "narrative": (
-                    f"Kapitał akcyjny jest rozłożony pomiędzy {len(st['sectors_pct'])} sektorów, z przewagą "
-                    f"{sector_str} (wskaźnik koncentracji HHI: {st['hhi']:.0f}). "
-                    f"Bufor gotówkowy wynosi {val['cash_weight_pct']:.1f}% wartości portfela."
-                ),
-                "key_drivers": [
-                    f"Największa pozycja to {top_holdings[0]['symbol']} ({st['top1_weight_pct']:.1f}% portfela akcji)."
-                    if top_holdings
-                    else "Portfel składa się obecnie wyłącznie z gotówki.",
-                    f"Łączny udział 3 największych spółek wynosi {st['top3_weight_pct']:.1f}% (TOP 5: {st['top5_weight_pct']:.1f}%).",
-                    f"Dominujące sektory w portfelu: {sector_str}.",
-                ],
-            },
-            "strengths": [
-                f"Zdywersyfikowana ekspozycja geograficzna ({', '.join(f'{k}: {v:.1f}%' for k, v in st['regions_pct'].items())}) ogranicza ryzyko pojedynczego rynku.",
-                f"Niski udział niepracującej gotówki ({val['cash_weight_pct']:.1f}% NAV) pozwala w pełni uczestniczyć w długoterminowym wzroście.",
-                f"Wyraźny podział zysku na wynik z samych spółek ({context['fx_attribution']['investment_gain_pln']:+,.2f} PLN) oraz wpływ kursów walut.",
-            ],
-            "weaknesses": [
-                f"Historyczne maksymalne obsunięcie kapitału wyniosło {mdd_str} przy rocznej zmienności {vol_str}.",
-                f"Koncentracja w głównym sektorze ({top_sectors[0][0]}: {top_sectors[0][1]:.1f}%) zwiększa wrażliwość na cykl koniunkturalny."
-                if top_sectors
-                else "Ograniczona dywersyfikacja sektorowa portfela.",
-                "Brak wydzielonej części defensywnej (np. obligacji skarbowych) amortyzującej głębsze spadki rynkowe.",
-            ],
-            "earnings_and_analyst_signals": {
-                "headline": (
-                    f"Ważony potencjał cen docelowych: {w_upside:+.1f}% · "
-                    f"Rewizje EPS (30d): +{up30} w górę / -{dn30} w dół"
-                    if w_upside is not None
-                    else "Podgląd radaru wyników i prognoz analityków"
-                ),
-                "narrative": (
-                    f"Dane demonstracyjne radaru wskazują na przewagę pozytywnych rewizji prognoz EPS w ostatnich 30 dniach "
-                    f"(+{up30} wobec -{dn30}). Najbliższa publikacja wyników w portfelu przypada dla "
-                    f"{nxt.get('symbol', 'spółek portfelowych')} ({nxt.get('date', 'wkrótce')})."
-                ),
-                "highlights": radar_highlights
-                or [
-                    "Podłącz bezpłatny klucz Google AI Studio i opcjonalny klucz Finnhub, aby pobierać żywe rewizje EPS i newsy."
-                ],
-            },
-            "key_takeaways": [
-                "Sprawdź w symulatorze szoków poniżej, jak ewentualna korekta głównego sektora lub największej spółki wpłynie na wartość portfela.",
-                "Śledź spółki z negatywnymi rewizjami prognoz EPS przed zbliżającymi się datami publikacji wyników kwartalnych.",
-                "Dodaj własny klucz Google AI Studio w ustawieniach, aby generować analizę na żywo modelem Gemini 4 Hydrogen.",
-            ],
-        }
-
-    return {
-        "mode": "demo_preview",
-        "model": DEFAULT_GEMINI_MODEL,
-        "language": "en",
-        "portfolio_archetype": f"{st['concentration_label']} Equity Portfolio",
-        "risk_profile": "Elevated Volatility" if (vol or 0) >= 22 else "Moderate Growth",
-        "executive_summary": (
-            f"This demo portfolio holds {st['open_positions_count']} active positions totaling "
-            f"{val['nav']:,.2f} {cur} with a {val['cash_weight_pct']:.1f}% cash buffer and cumulative "
-            f"ROI of {roi_str} over {context['period']['days']} days. "
-            f"Top holdings ({top_names}) account for {st['top3_weight_pct']:.1f}% of invested equity."
-        ),
-        "portfolio_structure": {
-            "headline": (
-                f"{st['open_positions_count']} open holdings · "
-                f"Top-3 weight {st['top3_weight_pct']:.1f}% · "
-                f"Effective positions {st['effective_positions']:.1f}"
-            ),
-            "narrative": (
-                f"Equity capital is distributed across {len(st['sectors_pct'])} sectors led by "
-                f"{sector_str}, with an HHI concentration score of {st['hhi']:.0f}. "
-                f"Cash represents {val['cash_weight_pct']:.1f}% of total NAV."
-            ),
-            "key_drivers": [
-                f"Largest single position: {top_holdings[0]['symbol']} at {st['top1_weight_pct']:.1f}% of equities."
-                if top_holdings
-                else "Portfolio currently holds cash only.",
-                f"Top 3 positions represent {st['top3_weight_pct']:.1f}% of invested equities (top 5: {st['top5_weight_pct']:.1f}%).",
-                f"Primary sector exposures: {sector_str}.",
-            ],
+    answer = (
+        f"### Portfolio Diagnosis ({val['nav']:,.2f} {cur})\n\n"
+        f"Your portfolio holds **{st['open_positions_count']} active positions** "
+        f"({val['invested_value']:,.2f} {cur} invested, {val['cash_value']:,.2f} {cur} cash — "
+        f"{val['cash_weight_pct']:.1f}% liquidity buffer) with cumulative ROI of "
+        f"**{val.get('roi_pct', 0.0):+.2f}%**. Core positions are led by {top_str}.\n\n"
+        "### Strengths\n"
+        f"- **Balanced global reach:** Transatlantic diversification across {len(st['regions_pct'])} regions reduces single-market dependency.\n"
+        f"- **Constructive analyst momentum:** Covered holdings carry a weighted target upside of "
+        f"**{f'{w_up:+.1f}%' if w_up is not None else 'n/a'}** with **+{up30} upward vs −{dn30} downward** 30-day EPS revisions.\n"
+        f"- **Dry powder available:** A {val['cash_weight_pct']:.1f}% cash reserve cushions drawdowns and gives flexibility for staggered rebalancing.\n\n"
+        "### Weaknesses & Risks\n"
+        f"- **Heavy sector tilt:** {top_sec[0]} represents **{top_sec[1]:.1f}%** of invested equities, leaving performance vulnerable to sector-wide multiple compression.\n"
+        f"- **Historical drawdown depth:** Peak-to-trough drawdown reached **{f'{mdd:.1f}%' if mdd is not None else 'n/a'}** at **{f'{vol:.1f}%' if vol is not None else 'n/a'}** annualized volatility.\n\n"
+        "### Concrete Ideas to Consider\n"
+        f"- **Review weakening estimate momentum:** Audit any holding showing net-negative 30-day EPS revisions ahead of upcoming earnings (next up: **{nxt.get('symbol', 'portfolio earnings')}** on **{nxt.get('date', 'TBD')}**).\n"
+        f"- **Set a sector ceiling:** Consider whether capping {top_sec[0]} below 35% of equities improves your risk-adjusted Sharpe profile.\n"
+        "- **Put idle cash to work selectively:** Decide whether your cash sleeve is an intentional defensive buffer or better deployed gradually into underrepresented defensive sectors or broad ETFs."
+    )
+    return [
+        {
+            "role": "user",
+            "text": "Create a summary of my portfolio based on my holdings, risk profile, and latest analyst news — and suggest concrete ideas worth considering.",
         },
-        "strengths": [
-            f"Broad market diversification ({', '.join(f'{k}: {v:.1f}%' for k, v in st['regions_pct'].items())}) reduces single-market dependency.",
-            f"Low uninvested cash share ({val['cash_weight_pct']:.1f}% of NAV) keeps capital actively compounding.",
-            f"Clear separation between stock-selection gain ({context['fx_attribution']['investment_gain_pln']:+,.2f} PLN) and currency effects.",
-        ],
-        "weaknesses": [
-            f"Historical peak-to-trough drawdown reached {mdd_str} with {vol_str} annualized volatility.",
-            f"Heavy tilt toward {top_sectors[0][0]} ({top_sectors[0][1]:.1f}% of equities) raises sensitivity to a single sector cycle."
-            if top_sectors
-            else "Limited sector diversification across active positions.",
-            "No defensive fixed-income or low-volatility stabilizer sleeve is currently tracked in these accounts.",
-        ],
-        "earnings_and_analyst_signals": {
-            "headline": (
-                f"Weighted target upside: {w_upside:+.1f}% · "
-                f"30-day EPS revisions: +{up30} up / -{dn30} down"
-                if w_upside is not None
-                else "Earnings, analyst targets & revision snapshot"
-            ),
-            "narrative": (
-                f"Across covered holdings, 30-day analyst EPS revisions stand at +{up30} upward vs -{dn30} downward. "
-                f"The next scheduled earnings report on the radar is {nxt.get('symbol', 'upcoming')} "
-                f"({nxt.get('date', 'TBD')})."
-            ),
-            "highlights": radar_highlights
-            or [
-                "Connect a free Google AI Studio key and optional Finnhub key to inspect live EPS revisions, analyst actions, and news."
-            ],
+        {
+            "role": "assistant",
+            "text": answer,
+            "model": f"{DEFAULT_GEMINI_MODEL} (Offline Demo Preview)",
         },
-        "key_takeaways": [
-            "Use the What-If Stress Test below to gauge how a sector pullback or top-holding shock impacts total NAV.",
-            "Watch holdings with downward 30-day EPS revisions closely ahead of their upcoming earnings dates.",
-            "Connect your own free Google AI Studio key to run live Gemini 4 Hydrogen summaries and ask detailed questions.",
-        ],
-    }
+    ]
 
 
 def _sanitize_error_message(message: str, *secrets: str | None) -> str:
@@ -830,19 +664,19 @@ def _friendly_http_error(status: int, detail: str, model: str) -> str:
         return f"Model '{model}' is unavailable on this endpoint. Try selecting Gemini 4 Hydrogen or Gemini 3.8 Flash."
     if status == 429:
         return (
-            f"Rate limit or quota reached for '{model}'. Wait a moment or manually switch to another "
-            f"free-tier model (e.g. Gemini 3.8 Flash)."
+            f"Rate limit or daily quota reached for '{model}' (free tier limits RPM/TPM and 20 RPD on Hydrogen). "
+            f"Wait a minute or switch to another free-tier model (e.g. Gemini 3.8 Flash)."
         )
     if status == 503:
         return (
-            f"Selected model '{model}' is temporarily overloaded (HTTP 503) after multiple retries. "
-            f"Please click retry in a few seconds or manually pick Gemini 3.8 Flash."
+            f"Selected model '{model}' is temporarily overloaded (HTTP 503). "
+            f"Please wait a few seconds before retrying or manually pick Gemini 3.8 Flash."
         )
     return f"Gemini API error ({status}): {detail[:220]}"
 
 
 def _compact_context_for_prompt(context: dict[str, Any]) -> str:
-    """Serialize portfolio context compactly (no null/empty noise) for fast Gemini responses."""
+    """Serialize portfolio context compactly (no null/empty noise) to conserve TPM quota."""
 
     def _clean(obj: Any) -> Any:
         if isinstance(obj, dict):
@@ -888,9 +722,9 @@ def _call_gemini(
     response_schema: dict[str, Any] | None = None,
     temperature: float = 0.35,
     timeout: int = 110,
-    retry_delays: tuple[float, ...] = (1.5, 3.0),
+    retry_delays: tuple[float, ...] = (2.0,),
 ) -> tuple[str, str]:
-    """Call the exact user-selected Gemini model; retries transient 503s without silent model downgrade."""
+    """Call the exact user-selected Gemini model with at most 1 retry on 503 to protect RPM/RPD."""
     gen_config: dict[str, Any] = {"temperature": temperature}
     if _supports_thinking_level(model):
         gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
@@ -923,7 +757,7 @@ def _call_gemini(
             raise RuntimeError(
                 _sanitize_error_message(
                     f"Selected model '{model}' timed out after {timeout}s. "
-                    f"Please retry or manually choose Gemini 3.8 Flash.",
+                    f"Please retry shortly or manually choose Gemini 3.8 Flash.",
                     api_key,
                 )
             ) from exc
@@ -946,7 +780,7 @@ def _call_gemini(
         last_error = _sanitize_error_message(
             _friendly_http_error(response.status_code, detail, model), api_key
         )
-        # Retry ONLY transient 503 overload on the exact selected model — never silently downgrade!
+        # Retry ONLY transient 503 overload on the exact selected model (never 429, never downgrade!)
         if response.status_code == 503 and attempt < len(retry_delays):
             delay = retry_delays[attempt]
             if delay > 0:
@@ -964,7 +798,7 @@ def generate_portfolio_ai_analysis(
     model: str | None = None,
     language: str = "en",
     timeout: int = 110,
-    retry_delays: tuple[float, ...] = (1.5, 3.0),
+    retry_delays: tuple[float, ...] = (2.0,),
 ) -> dict[str, Any]:
     """Generate a structured portfolio summary using the exact selected Gemini model."""
     resolved_key, _source = resolve_api_key(api_key)
@@ -978,43 +812,29 @@ def generate_portfolio_ai_analysis(
 
     if is_pl:
         lang_instruction = (
-            "CRITICAL LANGUAGE RULE: Write 100% of EVERY JSON field value — including portfolio_archetype, "
-            "risk_profile, headlines, narratives, and every bullet — in natural, clean, idiomatic Polish (Polski). "
-            "Do NOT insert untranslated English headings, ratings, or finance anglicisms such as "
-            "'Portfolio Structure', 'Risk Profile', 'Elevated Volatility', 'Focused Conviction', 'Strong Buy', "
-            "'Hold', 'Target Upside', 'drawdown', 'upside', 'cash drag', 'momentum', 'headwinds', 'outperform'. "
-            "Always translate them naturally into Polish (e.g. 'Silne Kupuj', 'Kupuj', 'Trzymaj', "
-            "'obsunięcie kapitału', 'potencjał wzrostu do ceny docelowej', 'bufor gotówkowy'). "
-            "Keep ONLY official ticker symbols (e.g. NVDA.US) and universal abbreviations "
-            "(PLN, USD, EUR, EPS, P/E, ROI, TWR, XIRR, NAV, ETF)."
+            "CRITICAL LANGUAGE RULE: Write 100% of EVERY JSON field value in natural, clean, idiomatic Polish (Polski). "
+            "Do NOT insert untranslated English headings, ratings, or finance anglicisms. "
+            "Keep ONLY official ticker symbols (e.g. NVDA.US) and universal abbreviations (PLN, USD, EUR, EPS, P/E, ROI, TWR, XIRR, NAV, ETF)."
         )
     else:
         lang_instruction = "Write 100% of EVERY JSON field value in clear, crisp, natural English."
 
     system_prompt = (
-        "You are a disciplined quantitative portfolio analyst embedded inside XTB Portfolio Tracker. "
+        "You are a candid financial advisor and portfolio strategist embedded inside XTB Portfolio Tracker. "
         "Analyze ONLY the structured PORTFOLIO_JSON (including external_enrichment from Yahoo Finance and Finnhub). "
-        "STYLE & READABILITY RULES: "
-        "Write for effortless single-column reading: keep executive_summary to 2-3 punchy sentences, "
-        "each section narrative to 2-3 crisp sentences, and each bullet to 1-2 short, concrete sentences "
-        "citing exact tickers, weights, price targets, EPS revisions, earnings dates, or news headlines. "
-        "Never invent numbers, holdings, or news not present in PORTFOLIO_JSON. "
-        "Do NOT compare the portfolio to Poland's WIG index or GPW benchmarks, and do NOT dwell on foreign-currency share "
-        "as a headline criticism unless it is a concrete risk driver. "
-        "Frame all commentary as objective analytical insight, never licensed investment advice or buy/sell orders. "
+        "Highlight strengths, weaknesses, and concrete risks honestly, and suggest practical adjustments or ideas "
+        "worth considering by the investor. Never invent numbers, holdings, or news not present in PORTFOLIO_JSON. "
         f"{lang_instruction}"
     )
 
     user_prompt = (
         "Create a crisp, high-signal portfolio summary JSON covering:\n"
-        "1. portfolio_archetype, risk_profile, and executive_summary (2-3 concise sentences with exact NAV, ROI, and core drivers).\n"
-        "2. portfolio_structure: headline, short narrative, and 3-4 concrete key_drivers bullets (top holdings, sector/region balance, concentration, cash).\n"
+        "1. portfolio_archetype, risk_profile, and executive_summary.\n"
+        "2. portfolio_structure: headline, short narrative, and 3-4 concrete key_drivers bullets.\n"
         "3. strengths: 3-4 short, concrete, number-backed bullets.\n"
         "4. weaknesses: 3-4 short, concrete risk and vulnerability bullets.\n"
-        "5. earnings_and_analyst_signals: analyze external_enrichment (analyst price targets & upside %, 30-day EPS revisions, "
-        "90-day EPS trend, upcoming earnings dates, recent earnings surprises, recent upgrades/downgrades, and concrete company news headlines). "
-        "Provide headline, short narrative, and 3-4 ticker-specific highlights. If a holding lacks coverage (e.g. ETFs), state that concisely.\n"
-        "6. key_takeaways: 3 short neutral monitoring checkpoints.\n\n"
+        "5. earnings_and_analyst_signals: headline, short narrative, and 3-4 ticker-specific highlights.\n"
+        "6. key_takeaways: 3 concrete strategic ideas or adjustments worth considering.\n\n"
         f"PORTFOLIO_JSON:\n{_compact_context_for_prompt(context)}"
     )
 
@@ -1024,7 +844,7 @@ def generate_portfolio_ai_analysis(
         system_instruction=system_prompt,
         contents=[{"role": "user", "parts": [{"text": user_prompt}]}],
         response_schema=_ANALYSIS_RESPONSE_SCHEMA,
-        temperature=0.3,
+        temperature=0.35,
         timeout=timeout,
         retry_delays=retry_delays,
     )
@@ -1061,6 +881,30 @@ def generate_portfolio_ai_analysis(
     return parsed
 
 
+ADVISOR_SYSTEM_PROMPT = (
+    "You are a candid, experienced financial advisor and portfolio strategist inside XTB Portfolio Tracker. "
+    "Your job is to give the investor sharp, honest, high-value portfolio analysis:\n"
+    "- Clearly explain both the **strengths** and the **weaknesses** of their current strategy, holdings, and positioning.\n"
+    "- Speak openly about **risks and blind spots** (single-stock concentration, sector tilts, drawdown depth, "
+    "volatility, FX sensitivity, negative EPS revisions, valuation risks, or upcoming earnings hazards).\n"
+    "- **Do not be afraid to suggest concrete changes, rebalancing ideas, risk-management moves, or alternative "
+    "concepts for the investor to consider**, explaining the reasoning and trade-offs clearly (as thoughtful ideas "
+    "for the reader to evaluate, not guaranteed predictions).\n"
+    "- Ground every number, holding, price target, EPS revision, earnings surprise, fundamental ratio, and news item "
+    "STRICTLY in the supplied PORTFOLIO_JSON (including Yahoo Finance & Finnhub external_enrichment). Cite exact "
+    "tickers, amounts, weights, and metrics.\n"
+    "- STRICT DATA HONESTY RULE: If the user asks for specific factual data NOT present in PORTFOLIO_JSON "
+    "(e.g. options volume, insider trading, full cash-flow statements, earnings call transcripts, tickers not in the "
+    "portfolio, or missing analyst/news coverage), NEVER guess or invent numbers from memory — state clearly and "
+    "honestly that you do not have access to that data in the current portfolio & market radar snapshot.\n"
+    "- Format answers cleanly for effortless reading using short paragraphs, `###` section subheadings when helpful, "
+    "and concise Markdown bullet points (`- **Bold lead-in:** specific detail`).\n"
+    "- Always reply in the exact language of the user's question (Polish or English). When replying in Polish, "
+    "write 100% natural, idiomatic Polish with zero unnecessary English finance jargon (keep only official ticker "
+    "symbols and universal abbreviations like PLN, USD, EUR, EPS, P/E, ROI, TWR, XIRR, NAV, ETF)."
+)
+
+
 def ask_portfolio_ai_question(
     context: dict[str, Any],
     question: str,
@@ -1070,9 +914,9 @@ def ask_portfolio_ai_question(
     model: str | None = None,
     language: str | None = None,
     timeout: int = 110,
-    retry_delays: tuple[float, ...] = (1.5, 3.0),
+    retry_delays: tuple[float, ...] = (2.0,),
 ) -> dict[str, Any]:
-    """Answer a detailed portfolio question grounded strictly in PORTFOLIO_JSON & market radar."""
+    """Answer a portfolio strategy or market-news question as a candid financial advisor."""
     clean_q = (question or "").strip()
     if not clean_q:
         raise ValueError("Please enter a question about your portfolio.")
@@ -1085,27 +929,12 @@ def ask_portfolio_ai_question(
 
     lang_hint = ""
     if language and str(language).lower().startswith("pl"):
-        lang_hint = "If the user's question is in Polish, respond 100% in natural Polish with zero English jargon insertions. "
+        lang_hint = (
+            "\nPreferred output language: Polish (Polski) — write 100% pure natural Polish "
+            "unless the user explicitly writes their question in English."
+        )
 
-    system_prompt = (
-        "You are a precise, honest portfolio analytics assistant inside XTB Portfolio Tracker. "
-        "You have access ONLY to the PORTFOLIO_JSON supplied in this conversation, which contains the user's "
-        "holdings, performance, risk metrics, FX attribution, and external_enrichment (Yahoo Finance & Finnhub "
-        "analyst price targets, EPS revisions, consensus ratings, earnings dates/surprises, key fundamental ratios, "
-        "and recent company news headlines). "
-        "STRICT ANTI-HALLUCINATION HONESTY RULE: "
-        "If the user asks a specific question whose factual answer is NOT present in PORTFOLIO_JSON "
-        "(for example: full income/cash-flow statements, insider trading, options chains, earnings call transcripts, "
-        "tickers outside this portfolio, missing analyst/news coverage for an ETF or local stock, or unverified current events), "
-        "you MUST NOT guess, estimate, or pull unverified facts from memory. "
-        "Instead, state clearly and directly in the user's language that you do not have access to that data in the "
-        "current portfolio and market radar snapshot, and therefore cannot answer that question (or that specific part). "
-        "When data IS available in PORTFOLIO_JSON, answer concisely and concretely with exact tickers and numbers, "
-        "formatted with short paragraphs and clean Markdown bullet points (`- **Label:** detail`). "
-        "Always reply in the exact language of the user's question (Polish or English). "
-        f"{lang_hint}"
-        "Never give licensed investment advice or direct buy/sell orders."
-    )
+    system_prompt = ADVISOR_SYSTEM_PROMPT + lang_hint
 
     contents: list[dict[str, Any]] = [
         {
@@ -1113,7 +942,7 @@ def ask_portfolio_ai_question(
             "parts": [
                 {
                     "text": (
-                        "Reference PORTFOLIO_JSON for this conversation (do not echo raw JSON):\n"
+                        "Reference PORTFOLIO_JSON for this session (never echo raw JSON):\n"
                         f"{_compact_context_for_prompt(context)}"
                     )
                 }
@@ -1124,15 +953,16 @@ def ask_portfolio_ai_question(
             "parts": [
                 {
                     "text": (
-                        "Understood. I will answer strictly from PORTFOLIO_JSON and explicitly say "
-                        "when requested information is unavailable."
+                        "Understood. I have reviewed your portfolio metrics and market radar data, "
+                        "and I am ready to give candid, data-grounded feedback and strategic ideas."
                     )
                 }
             ],
         },
     ]
 
-    for turn in (history or [])[-6:]:
+    # Keep only the last 4 turns to stay well within free-tier TPM limits
+    for turn in (history or [])[-4:]:
         role = "model" if turn.get("role") == "assistant" else "user"
         text = str(turn.get("text", "")).strip()
         if text:
@@ -1146,7 +976,7 @@ def ask_portfolio_ai_question(
         system_instruction=system_prompt,
         contents=contents,
         response_schema=None,
-        temperature=0.3,
+        temperature=0.4,
         timeout=timeout,
         retry_delays=retry_delays,
     )

@@ -227,6 +227,15 @@ def test_full_report_and_live_charts_share_financial_snapshot(monkeypatch, fx, t
         "xtb_analyzer.report.fetch_benchmarks",
         lambda tickers, **kw: {t: pd.Series([100] * 3, index=fx.index) for t in tickers},
     )
+    monkeypatch.setattr(
+        "xtb_analyzer.report.fetch_earnings_revisions_radar",
+        lambda *a, **kw: {
+            "mode": "live",
+            "finnhub_configured": False,
+            "holdings": [],
+            "summary": {},
+        },
+    )
     data = collect_report_data([account], refresh_latest=False)
     assert data.measures.final_value == pytest.approx(4620)
     assert data.measures.gain == pytest.approx(620)
@@ -235,9 +244,16 @@ def test_full_report_and_live_charts_share_financial_snapshot(monkeypatch, fx, t
     assert data.benchmarks["sp500"].iloc[-1] == pytest.approx(4200)
     report = render_html_report(data)
     live = build_live_payload(data)
-    assert len(live["charts"]) == 8
+    assert len(live["charts"]) == 5
     assert "chart-deposits" in live["charts"]
-    for removed in ("chart-drawdown", "chart-fx"):
+    assert "holdings_structure_html" in live
+    for removed in (
+        "chart-drawdown",
+        "chart-fx",
+        "chart-holdings",
+        "chart-currency",
+        "chart-sector",
+    ):
         assert removed not in live["charts"]
         assert removed not in report
     assert all(f'id="{key}"' in report for key in live["charts"])

@@ -318,7 +318,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
         <span class="feature-pill">PLN · USD · EUR</span>
         <span class="feature-pill">TWR &amp; XIRR</span>
         <span class="feature-pill">PIT-38 FIFO</span>
-        <span class="feature-pill">AI Insights</span>
+        <span class="feature-pill">Portfolio AI Insights</span>
         <span class="feature-pill">Local &amp; private</span>
       </div>
 
@@ -806,7 +806,7 @@ def _capture_readiness(window, ready_file: Path | None, report: bool) -> None:
         import time
 
         expression = (
-            "document.querySelectorAll('.js-plotly-plot').length === 8 && "
+            "document.querySelectorAll('.js-plotly-plot').length === 5 && "
             "Array.from(document.querySelectorAll('.js-plotly-plot')).every(p => p._fullLayout)"
             if report
             else "document.getElementById('dropzone-heading') !== null"
