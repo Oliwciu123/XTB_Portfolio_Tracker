@@ -173,6 +173,7 @@ def capture_report(
         page.goto(report.resolve().as_uri())
         settled(page)
         page.locator("#live-status-text").get_by_text("Offline synthetic demo").wait_for()
+        section(page, "overview")
         assert page.evaluate(
             """() => ['chart-monthly', 'chart-pnl'].every(id => {
                 const plot = document.getElementById(id);
@@ -223,15 +224,8 @@ def capture_report(
         )
         page.wait_for_timeout(150)
         page.screenshot(path=IMAGES / "ai-radar.png", animations="disabled")
-        page.locator("#live-company-pnl").screenshot(
-            path=IMAGES / "holdings-table.png", animations="disabled"
-        )
         page.locator(".chart").filter(has=page.locator("#chart-pnl")).screenshot(
             path=IMAGES / "company-pnl.png", animations="disabled"
-        )
-        section(page, "costs")
-        page.locator(".panel-block").filter(has=page.locator("#live-attribution")).screenshot(
-            path=IMAGES / "fx-attribution.png", animations="disabled"
         )
         section(page, "deposits")
         page.mouse.move(2, 2)
@@ -241,6 +235,18 @@ def capture_report(
         page.mouse.move(2, 2)
         page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
         page.screenshot(path=IMAGES / "pit38.png", animations="disabled")
+        section(page, "analysis")
+        page.mouse.move(2, 2)
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+        page.screenshot(path=IMAGES / "company-analysis.png", animations="disabled")
+        page.locator("#ca-tile-dcf").click()
+        page.wait_for_timeout(200)
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+        page.screenshot(path=IMAGES / "dcf-valuation.png", animations="disabled")
+        page.locator("#ca-tile-qual").click()
+        page.wait_for_timeout(200)
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+        page.screenshot(path=IMAGES / "soft-analysis.png", animations="disabled")
         section(page, "ai")
         page.mouse.move(2, 2)
         page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")

@@ -18,6 +18,12 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
+from stock_portfolio_tracker.agy_bridge import (
+    DEFAULT_AGY_MODEL,
+    agy_status,
+    find_agy_executable,
+    run_agy_prompt,
+)
 from stock_portfolio_tracker.enrichment import finnhub_config_status, summarize_radar_for_ai
 from stock_portfolio_tracker.paths import app_writable_root, is_frozen
 
@@ -178,6 +184,33 @@ def resolve_api_key(explicit_key: str | None = None) -> tuple[str | None, str]:
     return None, "none"
 
 
+def resolve_provider(explicit_provider: str | None = None) -> str:
+    """Resolve active AI engine: ``'agy'`` (local Antigravity CLI) or ``'gemini_api'``."""
+    raw = (explicit_provider or "").strip().lower()
+    if raw in ("agy", "antigravity"):
+        return "agy"
+    if raw in ("gemini", "gemini_api", "api"):
+        return "gemini_api"
+    local_cfg = _read_local_config()
+    saved = str(local_cfg.get("provider") or "").strip().lower()
+    if saved in ("agy", "gemini_api"):
+        if saved == "agy" and find_agy_executable() is None:
+            return "gemini_api"
+        return saved
+    if find_agy_executable() is not None:
+        return "agy"
+    return "gemini_api"
+
+
+def resolve_agy_model(explicit_model: str | None = None) -> str:
+    if explicit_model and explicit_model.strip():
+        return explicit_model.strip()
+    local_cfg = _read_local_config()
+    if local_cfg.get("agy_model"):
+        return str(local_cfg["agy_model"]).strip()
+    return DEFAULT_AGY_MODEL
+
+
 def resolve_model(explicit_model: str | None = None) -> str:
     if explicit_model and explicit_model.strip():
         return explicit_model.strip()
@@ -200,8 +233,10 @@ def save_local_ai_config(
     api_key: str | None = None,
     model: str | None = None,
     finnhub_api_key: str | None = None,
+    provider: str | None = None,
+    agy_model: str | None = None,
 ) -> dict[str, Any]:
-    """Persist BYOK settings strictly in per-user app storage (outside git & release builds)."""
+    """Persist BYOK and local-engine settings strictly in per-user app storage."""
     cfg = _read_local_config()
     if api_key is not None:
         cleaned = api_key.strip().strip('"').strip("'")
@@ -217,6 +252,10 @@ def save_local_ai_config(
             cfg.pop("finnhub_api_key", None)
     if model is not None and model.strip():
         cfg["model"] = model.strip()
+    if agy_model is not None and agy_model.strip():
+        cfg["agy_model"] = agy_model.strip()
+    if provider is not None and provider.strip().lower() in ("agy", "gemini_api"):
+        cfg["provider"] = provider.strip().lower()
     path = _config_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -234,6 +273,8 @@ def ai_config_status() -> dict[str, Any]:
     """Safe, secret-free configuration status suitable for HTML and JS payloads."""
     key, source = resolve_api_key()
     fh = finnhub_config_status()
+    agy_info = agy_status()
+    active_provider = resolve_provider()
     return {
         "configured": bool(key),
         "source": source,
@@ -241,6 +282,13 @@ def ai_config_status() -> dict[str, Any]:
         "finnhub_source": str(fh.get("source", "none")),
         "model": resolve_model(),
         "models": list(AVAILABLE_GEMINI_MODELS),
+        "provider": active_provider,
+        "agy_available": bool(agy_info.get("available")),
+        "agy_model": resolve_agy_model()
+        if any(m["id"] == resolve_agy_model() for m in agy_info.get("models", []))
+        else str(agy_info.get("default_model") or DEFAULT_AGY_MODEL),
+        "agy_models": list(agy_info.get("models") or []),
+        "agy_use_g1_credits": bool(agy_info.get("use_g1_credits")),
     }
 
 
@@ -913,19 +961,14 @@ def ask_portfolio_ai_question(
     api_key: str | None = None,
     model: str | None = None,
     language: str | None = None,
-    timeout: int = 110,
+    provider: str | None = None,
+    timeout: int = 150,
     retry_delays: tuple[float, ...] = (2.0,),
 ) -> dict[str, Any]:
     """Answer a portfolio strategy or market-news question as a candid financial advisor."""
     clean_q = (question or "").strip()
     if not clean_q:
         raise ValueError("Please enter a question about your portfolio.")
-    resolved_key, _source = resolve_api_key(api_key)
-    if not resolved_key:
-        raise RuntimeError(
-            "No Google AI Studio API key configured. Add GOOGLE_API_KEY in .env or save your key in API Keys."
-        )
-    resolved_model = resolve_model(model)
 
     lang_hint = ""
     if language and str(language).lower().startswith("pl"):
@@ -933,8 +976,42 @@ def ask_portfolio_ai_question(
             "\nPreferred output language: Polish (Polski) — write 100% pure natural Polish "
             "unless the user explicitly writes their question in English."
         )
-
     system_prompt = ADVISOR_SYSTEM_PROMPT + lang_hint
+
+    active_provider = resolve_provider(provider) if (provider or not api_key) else "gemini_api"
+    if active_provider == "agy":
+        agy_model = resolve_agy_model(model)
+        history_lines: list[str] = []
+        for turn in (history or [])[-4:]:
+            who = "Advisor" if turn.get("role") == "assistant" else "Investor"
+            txt = str(turn.get("text", "")).strip()
+            if txt:
+                history_lines.append(f"{who}: {txt}")
+        history_block = (
+            ("\n\nRECENT_CONVERSATION:\n" + "\n".join(history_lines)) if history_lines else ""
+        )
+        agy_prompt = (
+            f"{system_prompt}\n\n"
+            "You may also use your web search tool if the investor explicitly asks about current "
+            "public market news or company events beyond PORTFOLIO_JSON; cite sources clearly and "
+            "never read or modify local files.\n\n"
+            f"PORTFOLIO_JSON (never echo raw JSON):\n{_compact_context_for_prompt(context)}"
+            f"{history_block}\n\n"
+            f"INVESTOR QUESTION:\n{clean_q}"
+        )
+        res = run_agy_prompt(agy_prompt, model=agy_model, timeout=timeout)
+        return {
+            "answer": res["text"],
+            "model": f"agy:{res['model']}",
+            "provider": "agy",
+        }
+
+    resolved_key, _source = resolve_api_key(api_key)
+    if not resolved_key:
+        raise RuntimeError(
+            "No Google AI Studio API key configured. Add GOOGLE_API_KEY in .env, save your key in API Keys, or switch Engine to Antigravity CLI."
+        )
+    resolved_model = resolve_model(model)
 
     contents: list[dict[str, Any]] = [
         {
@@ -983,4 +1060,5 @@ def ask_portfolio_ai_question(
     return {
         "answer": answer,
         "model": used_model,
+        "provider": "gemini_api",
     }

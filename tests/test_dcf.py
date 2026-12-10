@@ -1,0 +1,480 @@
+"""Tests for Damodaran DCF math, WACC, tax convergence, Monte Carlo, AI scenarios & Playwright UI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from stock_portfolio_tracker import ai_advisor, dcf
+from stock_portfolio_tracker.market_data import MarketData
+from stock_portfolio_tracker.report import generate_report
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def test_wacc_uses_market_weights_and_marginal_tax_shield():
+    inp = dcf.DcfInputs(
+        symbol="TEST.US",
+        current_price=100.0,
+        diluted_shares_m=8.0,  # Market cap E = 800M
+        total_debt_m=200.0,  # Debt D = 200M -> wE = 80%, wD = 20%
+        rf_pct=4.0,
+        beta=1.2,
+        erp_pct=4.5,
+        crp_pct=0.5,  # Ke = 4.0 + 1.2 * (4.5 + 0.5) = 10.0%
+        pretax_cost_of_debt_pct=6.0,
+        effective_tax_rate_pct=10.0,  # Must NOT be used in WACC debt shield
+        marginal_tax_rate_pct=25.0,  # Kd_after = 6.0 * (1 - 0.25) = 4.5%
+    )
+    w = dcf.compute_wacc(inp)
+    assert w["ke_pct"] == pytest.approx(10.0, abs=1e-3)
+    assert w["kd_aftertax_pct"] == pytest.approx(4.5, abs=1e-3)
+    assert w["equity_weight_pct"] == pytest.approx(80.0, abs=1e-2)
+    assert w["debt_weight_pct"] == pytest.approx(20.0, abs=1e-2)
+    # WACC = 0.8 * 10.0% + 0.2 * 4.5% = 8.9%
+    assert w["wacc_pct"] == pytest.approx(8.9, abs=1e-3)
+
+
+def test_tax_convergence_nol_carryforward_and_value_driver_terminal_value():
+    inp = dcf.DcfInputs(
+        symbol="GROW.US",
+        current_price=50.0,
+        diluted_shares_m=10.0,
+        revenue_ttm_m=1000.0,
+        cash_m=100.0,
+        total_debt_m=50.0,
+        y1_rev_growth_pct=10.0,
+        y2_rev_growth_pct=10.0,
+        y1_ebit_margin_pct=-5.0,  # Year 1 operating loss -> creates NOL
+        y2_ebit_margin_pct=10.0,  # Year 2 partially shielded by NOL
+        horizon_years=5,
+        y3_rev_growth_pct=8.0,
+        target_ebit_margin_pct=20.0,
+        sales_to_capital=2.0,
+        terminal_growth_pct=3.0,
+        terminal_roic_pct=15.0,  # Reinvestment rate = 3% / 15% = 20%
+        effective_tax_rate_pct=15.0,
+        marginal_tax_rate_pct=25.0,
+        mid_year_convention=False,
+    )
+    res = dcf.compute_dcf_valuation(inp, wacc_override_pct=10.0)
+    rows = res["projections"]
+    assert len(rows) == 5
+    # Year 1 has negative EBIT -> 0% tax
+    assert rows[0]["ebit_m"] < 0
+    assert rows[0]["tax_rate_pct"] == 0.0
+    # Year 2 NOL partially offsets taxable EBIT, so applied tax < 15%
+    assert 0.0 < rows[1]["tax_rate_pct"] < 15.0
+    # Year 5 reaches statutory marginal tax rate (25%)
+    assert rows[-1]["tax_rate_pct"] == pytest.approx(25.0, abs=0.05)
+
+    # Terminal Year Value-Driver check: reinvestment = g / ROIC = 3 / 15 = 20%
+    assert res["terminal_reinvestment_rate_pct"] == pytest.approx(20.0, abs=1e-2)
+    term = res["terminal_year"]
+    assert term["fcff_m"] == pytest.approx(term["nopat_m"] * 0.80, rel=1e-3)
+    expected_tv = term["fcff_m"] / (0.10 - 0.03)
+    assert res["terminal_value_m"] == pytest.approx(expected_tv, rel=1e-3)
+
+    # Mid-year convention scales PV of explicit cash flows by exactly (1 + WACC)^0.5
+    inp_mid = dcf.DcfInputs(**{**inp.__dict__, "mid_year_convention": True})
+    res_mid = dcf.compute_dcf_valuation(inp_mid, wacc_override_pct=10.0)
+    assert res_mid["pv_explicit_m"] == pytest.approx(res["pv_explicit_m"] * (1.10**0.5), rel=1e-3)
+
+    # Comparative statics: higher terminal ROIC increases value; higher WACC decreases value
+    inp_high_roic = dcf.DcfInputs(**{**inp.__dict__, "terminal_roic_pct": 25.0})
+    assert (
+        dcf.compute_dcf_valuation(inp_high_roic, wacc_override_pct=10.0)[
+            "intrinsic_value_per_share"
+        ]
+        > res["intrinsic_value_per_share"]
+    )
+    assert (
+        dcf.compute_dcf_valuation(inp, wacc_override_pct=12.0)["intrinsic_value_per_share"]
+        < res["intrinsic_value_per_share"]
+    )
+
+
+def test_monte_carlo_reproducible_ordered_percentiles_and_sensitivity_grid():
+    inp = dcf.DcfInputs(
+        symbol="DEMO.US",
+        current_price=120.0,
+        diluted_shares_m=50.0,
+        revenue_ttm_m=4000.0,
+        cash_m=500.0,
+        total_debt_m=300.0,
+        y1_rev_growth_pct=12.0,
+        y2_rev_growth_pct=10.0,
+        y3_rev_growth_pct=9.0,
+        y1_ebit_margin_pct=22.0,
+        y2_ebit_margin_pct=22.5,
+        target_ebit_margin_pct=24.0,
+        horizon_years=7,
+    )
+    mc1 = dcf.run_dcf_monte_carlo(inp, n_trials=2000, seed=77)
+    mc2 = dcf.run_dcf_monte_carlo(inp, n_trials=2000, seed=77)
+    assert mc1 == mc2
+    assert (
+        mc1["p5"]
+        <= mc1["p10"]
+        <= mc1["p25"]
+        <= mc1["p50"]
+        <= mc1["p75"]
+        <= mc1["p90"]
+        <= mc1["p95"]
+    )
+    assert 0.0 <= mc1["prob_undervalued_pct"] <= 100.0
+
+    grid = dcf.compute_sensitivity_grid(inp)
+    assert len(grid["wacc_values"]) == 5
+    assert len(grid["g_values"]) == 5
+    # Higher WACC row must yield lower intrinsic value than lower WACC row at center g
+    assert grid["matrix"][4][2]["iv"] < grid["matrix"][0][2]["iv"]
+
+
+def test_synthetic_credit_rating_spreads():
+    assert dcf.synthetic_credit_spread(500.0, 20.0) == ("AAA", 0.59)
+    assert dcf.synthetic_credit_spread(100.0, 25.0) == ("A-", 1.21)
+    assert dcf.synthetic_credit_spread(50.0, 100.0) == ("CC/D", 11.78)
+    assert dcf.synthetic_credit_spread(100.0, None) == ("AAA", 0.59)
+
+
+def test_generate_dcf_ai_scenarios_mocked_clamps_terminal_growth(monkeypatch):
+    mock_payload = {
+        "recommended_horizon_years": 10,
+        "horizon_rationale": "Wysoka dynamika wzrostu uzasadnia 10-letnią fazę wygaszania.",
+        "methodology_notes": "Podatek zbiega do stawki krańcowej 25%.",
+        "scenarios": {
+            "bear": {
+                "label": "Pesymistyczny",
+                "y3_rev_growth_pct": 6.0,
+                "target_ebit_margin_pct": 22.0,
+                "sales_to_capital": 1.8,
+                "terminal_growth_pct": 2.0,
+                "terminal_roic_pct": 10.0,
+                "thesis": "Spowolnienie popytu.",
+                "key_drivers": ["Presja cenowa", "Wyższy CapEx"],
+            },
+            "base": {
+                "label": "Bazowy",
+                "y3_rev_growth_pct": 11.0,
+                "target_ebit_margin_pct": 27.0,
+                "sales_to_capital": 2.3,
+                "terminal_growth_pct": 3.0,
+                "terminal_roic_pct": 13.0,
+                "thesis": "Stabilne wygaszanie.",
+                "key_drivers": ["Skalowanie usług", "Dyscyplina kosztów"],
+            },
+            "bull": {
+                "label": "Optymistyczny",
+                "y3_rev_growth_pct": 16.0,
+                "target_ebit_margin_pct": 32.0,
+                "sales_to_capital": 2.9,
+                "terminal_growth_pct": 7.5,  # Deliberately > Rf (4.25%) to test hard clamp!
+                "terminal_roic_pct": 17.0,
+                "thesis": "Trwała przewaga ekosystemu.",
+                "key_drivers": ["Nowe rynki", "Wysoka marżowość"],
+            },
+        },
+    }
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps(mock_payload)}]}}]}
+
+    monkeypatch.setattr(ai_advisor.requests, "post", lambda *a, **kw: FakeResp())
+    out = dcf.generate_dcf_ai_scenarios(
+        {"symbol": "NVDA.US", "rf_pct": 4.25, "y1_rev_growth_pct": 25.0, "y2_rev_growth_pct": 18.0},
+        language="pl",
+        api_key="AQ.mock-key",
+        model="gemini-4-hydrogen",
+        retry_delays=(),
+    )
+    assert out["model"] == "gemini-4-hydrogen"
+    assert out["recommended_horizon_years"] == 10
+    assert out["scenarios"]["bull"]["terminal_growth_pct"] == pytest.approx(4.25)
+    assert (
+        out["scenarios"]["bear"]["y3_rev_growth_pct"]
+        < out["scenarios"]["bull"]["y3_rev_growth_pct"]
+    )
+    assert out["saved_at"].endswith(("CET", "CEST"))
+
+
+def test_dcf_saved_analysis_archive_roundtrip_and_delete(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(dcf, "app_writable_root", lambda: tmp_path)
+    saved = dcf.save_dcf_analysis(
+        "MU.US",
+        {
+            "model": "Gemini 4 Neon Extra High + Claude Opus 5.5 High",
+            "models": [
+                {
+                    "id": "gemini-4-neon-xhigh",
+                    "label": "Gemini 4 Neon Extra High",
+                    "wacc_pct": 9.5,
+                    "scenarios": {
+                        "neutral": {"horizon_years": 6, "valuation": {"intrinsic_value": 142.5}},
+                    },
+                },
+                {
+                    "id": "claude-opus-5-5-high",
+                    "label": "Claude Opus 5.5 High",
+                    "wacc_pct": 9.9,
+                    "scenarios": {
+                        "neutral": {"horizon_years": 8, "valuation": {"intrinsic_value": 135.2}},
+                    },
+                },
+            ],
+            "today_discrepancies": [
+                {"field": "ebit_ttm_m", "neon_val": 4200.0, "opus_val": 3850.0}
+            ],
+        },
+        company_name="Micron Technology",
+        domain="micron.com",
+    )
+    assert saved["symbol"] == "MU.US"
+    assert saved["saved_at"].endswith(("CET", "CEST"))
+    arch = dcf.list_saved_dcf_archive()
+    assert len(arch) == 1
+    assert arch[0]["company_name"] == "Micron Technology"
+    assert len(arch[0]["models"]) == 2
+    after = dcf.delete_dcf_analysis("MU.US", saved["entry_id"])
+    assert after == []
+
+
+def test_generate_dcf_dual_ai_compares_two_models_computes_sensitivity_and_surfaces_today_discrepancies(
+    monkeypatch,
+):
+    def fake_run_agy(prompt: str, *, model: str, json_schema=None, timeout: int = 360, **kwargs):
+        is_neon = "neon" in model
+        return {
+            "model": model,
+            "text": "",
+            "structured_output": {
+                "today_data": {
+                    "current_price": 100.0,
+                    "market_cap_m": 10000.0,
+                    "total_debt_m": 2000.0,
+                    "cash_m": 1500.0,
+                    "ebit_ttm_m": 1200.0 if is_neon else 1020.0,  # Intentional >6% discrepancy
+                    "effective_tax_rate_pct": 19.0,
+                    "beta": 1.10 if is_neon else 1.28,  # Intentional >0.12 discrepancy
+                    "rf_pct": 4.25,
+                    "erp_pct": 4.23,
+                    "credit_rating": "A",
+                    "credit_spread_pct": 1.07,
+                    "reinvestment_rate_pct": 25.0,
+                    "data_notes": "Non-GAAP EBIT" if is_neon else "GAAP EBIT + 3Y Beta",
+                },
+                "sources": [{"title": "Official Form 10-K", "url": "https://sec.gov/example"}],
+                "scenarios": {
+                    "bear": {
+                        "label": "Bearish",
+                        "horizon_years": 4 if is_neon else 5,
+                        "y1_ebit_growth_pct": 3.0,
+                        "y2_ebit_growth_pct": 3.0,
+                        "y3_to_n_ebit_growth_pct": 2.5,
+                        "reinvestment_rate_pct": 32.0,
+                        "terminal_growth_pct": 2.0,
+                        "horizon_rationale": "Short downturn fade.",
+                        "assumptions_rationale": "Margin compression.",
+                        "key_drivers": ["Pricing pressure"],
+                    },
+                    "neutral": {
+                        "label": "Neutral",
+                        "horizon_years": 6 if is_neon else 8,
+                        "y1_ebit_growth_pct": 9.0,
+                        "y2_ebit_growth_pct": 8.0,
+                        "y3_to_n_ebit_growth_pct": 6.0,
+                        "reinvestment_rate_pct": 25.0,
+                        "terminal_growth_pct": 2.6,
+                        "horizon_rationale": "Historical peer cycle length.",
+                        "assumptions_rationale": "Steady compounding.",
+                        "key_drivers": ["Recurring base"],
+                    },
+                    "bull": {
+                        "label": "Bullish",
+                        "horizon_years": 11 if is_neon else 12,
+                        "y1_ebit_growth_pct": 15.0,
+                        "y2_ebit_growth_pct": 13.0,
+                        "y3_to_n_ebit_growth_pct": 10.0,
+                        "reinvestment_rate_pct": 22.0,
+                        "terminal_growth_pct": 7.0,  # Exceeds Rf -> must be clamped to 4.25
+                        "horizon_rationale": "Long moat durability.",
+                        "assumptions_rationale": "Mix shift & leverage.",
+                        "key_drivers": ["Scale moat"],
+                    },
+                },
+            },
+            "sources": [{"title": "Investor Relations", "url": "https://example.com/ir"}],
+        }
+
+    monkeypatch.setattr(dcf, "run_agy_prompt", fake_run_agy)
+    res = dcf.generate_dcf_dual_ai(
+        {
+            "symbol": "TEST.US",
+            "company_name": "Test Corp",
+            "current_price": 100.0,
+            "market_cap_m": 10000.0,
+            "total_debt_m": 2000.0,
+            "cash_m": 1500.0,
+            "ebit_ttm_m": 1100.0,
+            "rf_pct": 4.25,
+            "erp_pct": 4.23,
+            "beta": 1.12,
+        },
+        language="pl",
+        provider="agy",
+    )
+    assert len(res["models"]) == 2
+    neon_m, opus_m = res["models"]
+    assert neon_m["id"] == "gemini-4-neon-xhigh"
+    assert opus_m["id"] == "claude-opus-5-5-high"
+
+    # Free-choice non-rigid Terminal Years preserved per model & per scenario
+    assert [neon_m["scenarios"][k]["horizon_years"] for k in ("bear", "neutral", "bull")] == [
+        4,
+        6,
+        11,
+    ]
+    assert [opus_m["scenarios"][k]["horizon_years"] for k in ("bear", "neutral", "bull")] == [
+        5,
+        8,
+        12,
+    ]
+    # Hard clamp terminal_growth <= Rf
+    assert neon_m["scenarios"]["bull"]["terminal_growth_pct"] == pytest.approx(4.25)
+    # Deterministic Bear < Neutral < Bull intrinsic values per model
+    for m in (neon_m, opus_m):
+        iv_b = m["scenarios"]["bear"]["valuation"]["intrinsic_value"]
+        iv_n = m["scenarios"]["neutral"]["valuation"]["intrinsic_value"]
+        iv_u = m["scenarios"]["bull"]["valuation"]["intrinsic_value"]
+        assert iv_b < iv_n < iv_u
+        # 3x3 sensitivity matrix computed deterministically (higher WACC row -> lower IV)
+        sens = m["sensitivity"]
+        assert len(sens["wacc_values"]) == 3
+        assert len(sens["g_values"]) == 3
+        assert sens["matrix"][2][1]["iv"] < sens["matrix"][0][1]["iv"]
+
+    # Today's Data discrepancies surfaced for human review
+    diff_fields = {d["field"] for d in res["today_discrepancies"]}
+    assert "ebit_ttm_m" in diff_fields
+    assert "beta" in diff_fields
+    assert "market_cap_m" not in diff_fields
+    assert res["saved_at"].endswith(("CET", "CEST"))
+
+
+def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path):
+    playwright_mod = pytest.importorskip("playwright.sync_api")
+    market = MarketData.from_examples(EXAMPLES)
+    report_path = generate_report(EXAMPLES, tmp_path, market_data=market, refresh_latest=False)
+
+    with playwright_mod.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(headless=True)
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium browser binary is not installed")
+            raise
+        page = browser.new_page(viewport={"width": 1520, "height": 960})
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(report_path.resolve().as_uri())
+
+        # Open unified Company Analysis from 7-tile Hub -> click Intrinsic Value (DCF) split tile
+        ca_tab = page.locator('.nav-cloud[data-target="analysis"]')
+        ca_tab.click()
+        page.wait_for_timeout(480)
+        assert page.locator("#analysis").is_visible()
+        ca_tab.hover()
+        preview = page.locator("#nav-hover-preview")
+        assert preview.is_visible()
+        assert "DCF" in preview.inner_text()
+        page.mouse.move(2, 2)
+        page.locator("#ca-tile-dcf").click()
+        page.wait_for_timeout(200)
+        assert page.locator("#dcf").is_visible()
+
+        # Dual-Model Simple DCF: Football Field, Discrepancies, 2 Side-by-Side Model Columns, 2-Section Calculator
+        assert page.locator("#dcf-section-now").is_visible()
+        assert page.locator("#dcf-section-forecast").is_visible()
+        assert page.locator("#ca-company-banner .co-active-name").is_visible()
+        assert page.locator("#ca-dcf-date-pill").is_visible()
+        assert page.locator("#ca-company-strip .co-chip").count() >= 2
+        assert page.locator("#dcf-save-btn").is_visible()
+        assert page.locator("#dcf-hero-kpis .dcf-hero-card").count() == 4
+        assert page.locator("#dcf-hero-kpis .dcf-hero-sub").count() == 0
+        assert page.locator("#dcf-mc-svg").count() == 0
+        assert page.locator("#dcf-wacc-formula").count() == 0
+        assert page.locator("#dcf-methodology-drawer").count() == 0
+        assert page.locator("#dcf-load-btn").count() == 0
+
+        # Football Field & 2 side-by-side independent model columns (Neon XHigh vs Opus 5.5 High)
+        assert page.locator("#dcf-football-field").is_visible()
+        assert page.locator(".dcf-ff-row").count() == 2
+        cols = page.locator("[data-dcf-model-col]")
+        assert cols.count() == 2
+        b0 = cols.nth(0).bounding_box()
+        b1 = cols.nth(1).bounding_box()
+        assert b0 and b1 and abs(b0["y"] - b1["y"]) < 5.0 and b1["x"] > b0["x"]
+        # 3x3 sensitivity matrices present in BOTH model columns + live calculator (>= 27 cells)
+        assert page.locator(".dcf-sens-cell").count() >= 27
+
+        # Select KO.US via unified company strip and verify Today's Data discrepancy panel + 1-click pick
+        ko_chip = page.locator('#ca-company-strip .co-chip[data-ca-sym="KO.US"]')
+        if ko_chip.count():
+            ko_chip.click()
+            page.wait_for_timeout(150)
+            assert page.locator("#dcf-discrepancies-box .dcf-diff-card").count() >= 2
+            iv_before_pick = float(
+                page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", "")
+            )
+            page.locator('[data-dcf-diff-field="ebit_ttm_m"] [data-pick-src="neon"]').click()
+            iv_after_neon = float(
+                page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", "")
+            )
+            page.locator('[data-dcf-diff-field="ebit_ttm_m"] [data-pick-src="opus"]').click()
+            iv_after_opus = float(
+                page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", "")
+            )
+            assert iv_after_neon > iv_after_opus
+            assert iv_after_neon != iv_before_pick or iv_after_opus != iv_before_pick
+
+        # Save DCF manual snapshot button works cleanly
+        page.locator("#dcf-save-btn").click()
+        page.wait_for_timeout(120)
+        assert "Saved DCF snapshot" in page.locator("#dcf-status-bar").inner_text()
+
+        # Changing Credit Rating updates Spread & WACC cleanly
+        wacc_before = float(page.locator("#dcf-out-wacc").inner_text().replace("%", "").strip())
+        page.select_option("#dcf-rating", "BB")
+        assert float(page.locator("#dcf-spread").input_value()) == pytest.approx(2.21, abs=0.02)
+        wacc_after = float(page.locator("#dcf-out-wacc").inner_text().replace("%", "").strip())
+        assert wacc_after > wacc_before
+
+        # Higher Reinvestment Rate (% NOPAT) reduces FCFF and Intrinsic Value
+        page.fill("#dcf-reinv", "15")
+        iv_low_reinv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        page.fill("#dcf-reinv", "55")
+        iv_high_reinv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        assert iv_high_reinv < iv_low_reinv
+
+        # Apply Bearish vs Bullish scenarios from Model 0 -> Bull IV must strictly exceed Bear IV
+        page.locator('[data-apply-model="0"][data-apply-sc="bear"]').click()
+        bear_iv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        page.locator('[data-apply-model="0"][data-apply-sc="bull"]').click()
+        bull_iv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        assert bull_iv > bear_iv
+
+        # Free-choice Terminal Year input (not locked to 5/7/10) updates cash-flow table rows (N + Terminal)
+        page.fill("#dcf-horizon", "6")
+        assert page.locator("#dcf-cashflow-table tbody tr").count() == 7
+        page.fill("#dcf-horizon", "11")
+        assert page.locator("#dcf-cashflow-table tbody tr").count() == 12
+
+        assert not errors, f"DCF tab JS errors: {errors}"
+        browser.close()

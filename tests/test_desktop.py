@@ -38,12 +38,21 @@ def test_zip_bytes_run_existing_report_pipeline(tmp_path: Path, monkeypatch):
     seen: dict[str, object] = {}
 
     def fake_generate_report(
-        data_dir, output_dir, currency="pln", use_cache=True, refresh_latest=True, on_progress=None
+        data_dir,
+        output_dir,
+        currency="pln",
+        use_cache=True,
+        refresh_latest=True,
+        on_progress=None,
+        language="en",
+        theme="light",
     ):
         files = discover_export_files(data_dir)
         seen["files"] = sorted(path.name for path in files)
         seen["currencies"] = sorted(path.name.split("_", 1)[0] for path in files)
         seen["currency"] = currency
+        seen["language"] = language
+        seen["theme"] = theme
         seen["refresh_latest"] = refresh_latest
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -103,8 +112,15 @@ def test_window_has_progress_and_no_offline_switch(tmp_path: Path, monkeypatch):
     assert "USD/EUR" not in blob
     assert "XTB PORTFOLIO ANALYZER" not in blob
     assert "Stock Portfolio Tracker" in blob
-    assert "Import your account history as a ZIP file to generate a report." in blob
+    assert "Import your account history as a ZIP file to generate a report." not in blob
     assert "Drop your history ZIP here" in blob
+
+    from stock_portfolio_tracker.desktop import _DESKTOP_START_HTML
+
+    assert "Import your account history as a ZIP file" not in _DESKTOP_START_HTML
+    assert "or click to select an XTB export archive" not in _DESKTOP_START_HTML
+    assert "bg-marquee-layer" in _DESKTOP_START_HTML
+    assert "Drop your history ZIP here" in _DESKTOP_START_HTML
     assert app.progress is not None
     monkeypatch.setattr(app, "_start", lambda path: None)
     app._choose(str(tmp_path / "history.zip"))
@@ -126,7 +142,14 @@ def test_window_load_zip_without_opening_report(tmp_path: Path, monkeypatch):
     root.withdraw()
 
     def fake_generate_report(
-        data_dir, output_dir, currency="pln", use_cache=True, refresh_latest=True, on_progress=None
+        data_dir,
+        output_dir,
+        currency="pln",
+        use_cache=True,
+        refresh_latest=True,
+        on_progress=None,
+        language="en",
+        theme="light",
     ):
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -146,3 +169,40 @@ def test_window_load_zip_without_opening_report(tmp_path: Path, monkeypatch):
     assert report.is_file()
     assert app.report_path == report
     root.destroy()
+
+
+def test_ui_prefs_recent_zip_and_start_screen_rendering(tmp_path: Path, monkeypatch):
+    from stock_portfolio_tracker import i18n
+    from stock_portfolio_tracker.desktop import _DESKTOP_START_HTML, render_start_screen_html
+
+    monkeypatch.setattr(i18n, "app_writable_root", lambda: tmp_path)
+
+    # Defaults are EN + light + no recent ZIP
+    prefs = i18n.load_ui_prefs()
+    assert prefs["language"] == "en"
+    assert prefs["theme"] == "light"
+    assert i18n.get_valid_last_zip() is None
+
+    # Persist Polish + Dark Mode + last ZIP file
+    sample_zip = tmp_path / "my_xtb_export.zip"
+    sample_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    i18n.save_ui_prefs(language="pl", theme="dark")
+    i18n.record_last_zip(sample_zip, "my_xtb_export.zip")
+
+    recent = i18n.get_valid_last_zip()
+    assert recent is not None
+    assert recent["name"] == "my_xtb_export.zip"
+    assert Path(recent["path"]).resolve() == sample_zip.resolve()
+
+    rendered = render_start_screen_html()
+    assert 'lang="pl"' in rendered
+    assert 'data-theme="dark"' in rendered
+    assert "my_xtb_export.zip" in rendered
+    # Ensure Start Screen uses location.replace so Mouse Back never jumps back to ZIP upload
+    assert "window.location.replace(st.report_url)" in _DESKTOP_START_HTML
+    assert "filter: blur(" not in _DESKTOP_START_HTML
+    assert "backdrop-filter:" not in _DESKTOP_START_HTML
+
+    # Clearing removes recent ZIP cleanly
+    i18n.clear_last_zip()
+    assert i18n.get_valid_last_zip() is None

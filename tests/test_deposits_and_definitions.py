@@ -231,6 +231,15 @@ def test_rendered_report_includes_deposits_definitions_and_pit38_sections(tmp_pa
     assert "id='pit38'" in html
     assert "id='pit38-fifo-table'" not in html
     assert "id='pit38-div-table'" not in html
+    assert "id='export-pit38-csv'" not in html
+    assert "id='radar-refresh-btn'" not in html
+    assert "id='radar-news-wrap'" not in html
+    assert "id='live-company-pnl'" not in html
+    assert 'id="lang-switch-en"' not in html
+    assert "id='ai-lang-select'" not in html
+    assert "id='qual-lang-select'" not in html
+    assert "id='ai-provider-select'" not in html
+    assert "id='ai-settings-drawer'" not in html
     assert "__METRIC_DEFINITIONS_JSON__" not in html
     assert "__INDICATOR_GUIDES_JSON__" not in html
     assert "__DEPOSITS_JSON__" not in html
@@ -271,6 +280,22 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         page.wait_for_function(
             "() => [...document.querySelectorAll('.js-plotly-plot')].length === 5"
         )
+
+        # Launch Hub Mode: exactly 7 interactive Bento tiles (merged Company Analysis), zero panels visible initially
+        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        assert page.locator(".nav-cloud").count() == 7
+        assert page.locator('[data-target="costs"]').count() == 0
+        assert page.locator('[data-target="analysis"]').count() == 1
+        assert page.locator(".tab-panel.active").count() == 0
+
+        # Click Overview tile -> morphs out of Hub into minimized dock + shows merged FX & income stat card
+        page.locator('.nav-cloud[data-target="overview"]').click()
+        page.wait_for_timeout(480)
+        assert "hub-mode" not in (page.locator("body").get_attribute("class") or "")
+        assert page.locator("#btn-hub-home").is_visible()
+        assert page.locator("#overview").is_visible()
+        assert page.locator("#kpi-fx-income").is_visible()
+        assert "FX & income" in page.locator("#kpi-fx-income").inner_text()
 
         # 0. Click-to-activate chart wheel zoom: off by default, on after click, off on Escape
         assert page.evaluate(
@@ -481,19 +506,33 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert page.evaluate("() => (window.getSelection()?.toString() || '').trim() === ''")
         assert "2 deposits" in page.locator("#dep-scope-banner").inner_text()
 
-        # 3. Polish PIT-38: streamlined tax summary cards without FIFO/dividend ledger tables
+        # 3. Polish PIT-38: ultra-clean 3-stat layout (centered Total -> scroll-reveal split into 19% + Dividend tax), no Export CSV
         page.locator('[data-target="pit38"]').click()
+        page.wait_for_timeout(350)
         assert page.locator("#pit38").is_visible()
         assert page.locator("#pit38-fifo-table").count() == 0
         assert page.locator("#pit38-div-table").count() == 0
+        assert page.locator("#export-pit38-csv").count() == 0
+        assert page.locator("#pit38-cards-wrap .stat").count() == 3
+
+        page.locator(".pit38-split-grid").scroll_into_view_if_needed()
+        page.wait_for_timeout(350)
+        assert "is-revealed" in (page.locator(".pit38-split-left").get_attribute("class") or "")
+        assert "is-revealed" in (page.locator(".pit38-split-right").get_attribute("class") or "")
 
         cards_2026 = page.locator("#pit38-cards-wrap").inner_text()
         assert "2026 YTD estimate" in cards_2026
         assert "1,561.30 PLN" in cards_2026
+        assert "19% tax due" in cards_2026
+        assert "Dividend tax due" in cards_2026
+        assert "Revenue (Przychód)" not in cards_2026
+        assert "Gross dividends" not in cards_2026
 
         page.locator('[data-pit-year="2024"]').click()
+        page.locator(".pit38-split-grid").scroll_into_view_if_needed()
+        page.wait_for_timeout(200)
         cards_2024 = page.locator("#pit38-cards-wrap").inner_text()
-        assert "-712.72 PLN" in cards_2024
+        assert page.locator("#pit38-cards-wrap .stat").count() == 3
         assert "35.82 PLN" in cards_2024
 
         # 4. Compact circular nav hover preview + slim Holdings (amounts/% + Radar, no HHI)
@@ -519,53 +558,142 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert "HHI" not in struct_txt
         assert "Top-3 concentration" not in struct_txt
         assert page.locator("#holdings-radar-panel #radar-table tbody tr").count() >= 1
-        assert page.locator("#holdings-radar-panel #radar-news-wrap .radar-news-item").count() >= 1
+        assert page.locator("#holdings-radar-panel #radar-news-wrap").count() == 0
+        assert page.locator("#holdings-radar-panel #radar-refresh-btn").count() == 0
+        assert page.locator("#live-company-pnl").count() == 0
+        assert page.locator("#holdings-pnl-panel #chart-pnl").is_visible()
 
-        # Deduplicated FX attribution: 2 cards only (Investment gain + FX gain, no duplicate Total gain)
-        page.locator('[data-target="costs"]').click()
-        assert page.locator("#live-attribution .stat-grid.attribution .stat").count() == 2
+        # Return-to-Hub via browser Back button (mouse XButton1 / Alt+Left) returns straight to 8-tile Hub
+        page.go_back()
+        page.wait_for_timeout(320)
+        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        assert page.locator(".tab-panel.active").count() == 0
+        # Full-viewport minimalist Hub: zero .tile-sub clutter, fills screen width
+        assert page.locator(".nav-cloud .tile-sub").count() == 0
+        hub_box = page.locator(".nav-clouds").bounding_box()
+        assert hub_box is not None and hub_box["width"] >= 1300
 
-        # 5. Portfolio AI Insights tab: colorful advisor chat studio (no Stress Test, no Radar, no 0/20 pill)
+        # Dark Mode toggle updates root data-theme and re-themes Plotly font colors cleanly
+        assert page.locator("html").get_attribute("data-theme") == "light"
+        page.locator("#theme-toggle-btn").click()
+        page.wait_for_timeout(200)
+        assert page.locator("html").get_attribute("data-theme") == "dark"
+        page.locator('.nav-cloud[data-target="overview"]').click()
+        page.wait_for_timeout(300)
+        dark_font = page.evaluate("() => document.getElementById('chart-nav').layout.font.color")
+        assert dark_font == "#e2e8f0"
+        # Toggle back to light and return via Hub button for AI check
+        page.locator("#theme-toggle-btn").click()
+        page.wait_for_timeout(150)
+        assert page.locator("html").get_attribute("data-theme") == "light"
+        page.locator("#btn-hub-home").click()
+        page.wait_for_timeout(350)
+        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        assert page.locator(".tab-panel.active").count() == 0
+
+        # 5. Portfolio AI Insights tab: streamlined advisor chat studio (ONLY Model selector, single global language)
         ai_tab = page.locator('.nav-cloud[data-target="ai"]')
         assert "Portfolio AI Insights" in ai_tab.inner_text()
         ai_tab.click()
+        page.wait_for_timeout(480)
         assert page.locator("#ai").is_visible()
         assert page.locator("#ai-stress-panel").count() == 0
         assert page.locator("#ai #radar-table").count() == 0
         assert page.locator("#ai-quota-pill").count() == 0
-        assert page.locator("#ai-chat-panel .ai-ctrl-frame").count() == 2
+        assert page.locator("#ai-chat-panel .ai-ctrl-frame").count() == 1
+        assert page.locator("#ai-model-select").is_visible()
+        assert page.locator("#ai-provider-select").count() == 0
+        assert page.locator("#ai-lang-select").count() == 0
+        assert page.locator("#ai-settings-drawer").count() == 0
+        assert page.locator("#lang-switch-en").count() == 0
         assert page.locator("#ai-starter-prompts .ai-starter-card").count() == 6
         assert page.locator("#ai-starter-prompts .ai-starter-desc").count() == 0
         assert page.locator("#ai-chat-thread .ai-chat-msg.is-assistant").count() >= 1
         assert page.locator("#ai-chat-thread .ai-sec-block").count() >= 3
         assert "Concrete Ideas to Consider" in page.locator("#ai-chat-thread").inner_text()
 
-        # Language toggle switches starter prompt cards to Polish
-        page.select_option("#ai-lang-select", "pl")
-        assert "Podsumowanie portfela" in page.locator("#ai-starter-prompts").inner_text()
-        page.select_option("#ai-lang-select", "en")
-
-        # BYOK drawer holds both Google AI Studio & optional Finnhub inputs
-        assert page.locator("#ai-settings-drawer").is_hidden()
-        page.locator("#ai-settings-toggle").click()
-        assert page.locator("#ai-settings-drawer").is_visible()
-        assert page.locator("#ai-api-key-input").is_visible()
-        assert page.locator("#ai-finnhub-key-input").is_visible()
-        assert "aistudio.google.com/apikey" in page.locator("#ai-settings-drawer").inner_text()
-        page.locator("#ai-settings-toggle").click()
-        assert page.locator("#ai-settings-drawer").is_hidden()
-
         # Switch back to PIT-38 for mobile modal check
         page.locator('[data-target="pit38"]').click()
 
         # Mobile viewport usability check for metric definition modal
         page.set_viewport_size({"width": 390, "height": 844})
-        pit_info = page.locator('#pit38-cards-wrap [data-metric-key="pit38_wht_credit"]').first
+        pit_info = page.locator('#pit38-cards-wrap [data-metric-key="pit38_total_tax"]').first
         pit_info.click()
         assert popover.is_visible()
-        assert "Foreign Withholding Tax Credit" in popover.inner_text()
+        assert "PIT-38" in popover.inner_text()
         page.locator("#metric-popover-close").click()
         assert popover.is_hidden()
 
         assert not errors, f"Browser page errors: {errors}"
+        browser.close()
+
+
+def test_polish_dark_mode_report_end_to_end(tmp_path: Path):
+    """Full Polish localization and Dark Mode render cleanly with zero JS errors."""
+    playwright_mod = pytest.importorskip("playwright.sync_api")
+    market = MarketData.from_examples(EXAMPLES)
+    report_path = generate_report(
+        EXAMPLES,
+        tmp_path,
+        market_data=market,
+        refresh_latest=False,
+        language="pl",
+        theme="dark",
+    )
+    html_text = report_path.read_text(encoding="utf-8")
+    assert '<html lang="pl" data-theme="dark">' in html_text
+    assert "Przegląd" in html_text
+    assert "Wpłaty" in html_text
+    assert "Analiza miękka" in html_text
+    assert "Doradca AI" in html_text
+    assert "Łączny podatek PIT-38 do zapłaty" in html_text
+    assert "Podatek 19% (akcje)" in html_text
+    assert "Podatek od dywidend" in html_text
+
+    with playwright_mod.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(headless=True)
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium browser binary is not installed")
+            raise
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(report_path.resolve().as_uri())
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('.js-plotly-plot')].length === 5"
+        )
+        assert page.locator("html").get_attribute("data-theme") == "dark"
+        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        # Full-screen 1920x1080 Hub fills width & height
+        hub_box = page.locator(".nav-clouds").bounding_box()
+        assert hub_box is not None and hub_box["width"] >= 1800 and hub_box["height"] >= 750
+
+        # Open Company Analysis ('Analiza spółek') -> 2 split tiles (Soft Analysis | Intrinsic Value DCF)
+        page.locator('.nav-cloud[data-target="analysis"]').click()
+        page.wait_for_timeout(300)
+        assert page.locator("#ca-tile-qual").is_visible()
+        assert page.locator("#ca-tile-dcf").is_visible()
+        page.locator("#ca-tile-qual").click()
+        page.wait_for_timeout(200)
+        assert page.locator("#qual-lang-select").count() == 0
+        crit_txt = page.locator("#qual-criteria-wrap").inner_text()
+        assert "Spółka" in crit_txt
+        assert "Produkt" in crit_txt
+        assert "Otoczenie" in crit_txt
+        assert "Spółka wydaje coraz więcej na R&D" in crit_txt
+
+        # Open AI Insights -> Polish starter cards automatically (ONLY Model selector)
+        page.locator('.nav-cloud[data-target="ai"]').click()
+        page.wait_for_timeout(250)
+        assert page.locator("#ai-lang-select").count() == 0
+        assert page.locator("#ai-chat-panel .ai-ctrl-frame").count() == 1
+        assert "Podsumowanie portfela" in page.locator("#ai-starter-prompts").inner_text()
+
+        # Browser Back from AI (after switching dock tabs) returns directly to 8-tile Hub
+        page.go_back()
+        page.wait_for_timeout(300)
+        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        assert not errors, f"Polish Dark Mode page errors: {errors}"
         browser.close()

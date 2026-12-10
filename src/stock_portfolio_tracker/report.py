@@ -10,6 +10,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -21,6 +22,7 @@ import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
 from stock_portfolio_tracker import __version__
+from stock_portfolio_tracker.agy_bridge import DEFAULT_AGY_MODEL, FALLBACK_AGY_MODELS
 from stock_portfolio_tracker.ai_advisor import (
     ADVISOR_SYSTEM_PROMPT,
     AVAILABLE_GEMINI_MODELS,
@@ -52,6 +54,13 @@ from stock_portfolio_tracker.charts import (
     plot_nav_with_deposits,
     prepare_return_comparison_data,
 )
+from stock_portfolio_tracker.company_analysis_ui import (
+    COMPANY_ANALYSIS_CSS,
+    COMPANY_ANALYSIS_SCRIPT,
+    build_company_analysis_panel,
+)
+from stock_portfolio_tracker.dcf import build_initial_dcf_catalog, fetch_dcf_fundamentals
+from stock_portfolio_tracker.dcf_ui import DCF_CSS, DCF_SCRIPT, render_dcf_section_html
 from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS, definitions_json_map
 from stock_portfolio_tracker.enrichment import build_demo_radar, fetch_earnings_revisions_radar
 from stock_portfolio_tracker.flows import (
@@ -62,6 +71,12 @@ from stock_portfolio_tracker.flows import (
     top_deposit_months,
 )
 from stock_portfolio_tracker.fx import fetch_fx_rates
+from stock_portfolio_tracker.i18n import (
+    i18n_bundle,
+    normalize_language,
+    normalize_theme,
+    tr,
+)
 from stock_portfolio_tracker.indicator_guides import build_indicator_guides
 from stock_portfolio_tracker.market_data import MarketData
 from stock_portfolio_tracker.metrics import company_pnl_summary, format_company_pnl_table
@@ -70,6 +85,15 @@ from stock_portfolio_tracker.parser import discover_export_files, load_accounts
 from stock_portfolio_tracker.paths import asset_path
 from stock_portfolio_tracker.portfolio import build_nav_series
 from stock_portfolio_tracker.prices import fetch_benchmarks, xtb_to_yahoo
+from stock_portfolio_tracker.qualitative import (
+    build_initial_qualitative_catalog,
+    fetch_qualitative_evidence,
+)
+from stock_portfolio_tracker.qualitative_ui import (
+    QUAL_CSS,
+    QUAL_SCRIPT,
+    render_qualitative_section_html,
+)
 from stock_portfolio_tracker.returns import (
     ReturnMeasures,
     compute_return_measures,
@@ -108,6 +132,8 @@ class ReportData:
     is_demo: bool = False
     ai_analysis: dict[str, object] | None = None
     radar: dict[str, object] | None = None
+    dcf_fundamentals: dict[str, dict[str, object]] = field(default_factory=dict)
+    qual_evidence: dict[str, dict[str, object]] = field(default_factory=dict)
 
 
 def build_custom_benchmark_payload(
@@ -311,19 +337,71 @@ def collect_report_data(
     custom_benchmarks: dict[str, dict[str, object]] = {}
     is_demo = market_data.synthetic if market_data is not None else False
     radar: dict[str, object] | None = None
+    dcf_fundamentals: dict[str, dict[str, object]] = {}
+    qual_evidence: dict[str, dict[str, object]] = {}
     if market_data is not None:
         radar = build_demo_radar(positions, currency=currency)
     elif fetch_radar and not positions.empty:
-        progress(0.82, "Loading Earnings & Revisions Radar...")
+        progress(0.80, "Refreshing market radar & company fundamentals...")
         try:
             radar = fetch_earnings_revisions_radar(
                 positions,
                 currency=currency,
                 use_cache=use_cache,
-                force_refresh=False,
+                force_refresh=bool(refresh_latest),
             )
         except Exception:
             radar = None
+
+        # Pre-load DCF fundamentals & Soft Analysis evidence (names, logos, R&D, margins, 2Y estimates)
+        # automatically on startup so DCF and Soft Analysis open immediately with live company data.
+        equity_syms: list[str] = []
+        try:
+            grouped_pos = (
+                positions.groupby("symbol", as_index=False)
+                .agg(
+                    sector=("sector", "first")
+                    if "sector" in positions.columns
+                    else ("currency", lambda _: "Unknown"),
+                    market_value=("market_value", "sum"),
+                )
+                .sort_values("market_value", ascending=False)
+            )
+            for _, r in grouped_pos.iterrows():
+                sym = str(r["symbol"]).strip().upper()
+                sec = str(r["sector"] or "Unknown")
+                if sym and "etf" not in sec.lower() and sym not in equity_syms:
+                    equity_syms.append(sym)
+                if len(equity_syms) >= 12:
+                    break
+        except Exception:
+            equity_syms = []
+
+        if equity_syms:
+
+            def _preload_one(
+                sym: str,
+            ) -> tuple[str, dict[str, object] | None, dict[str, object] | None]:
+                d_res: dict[str, object] | None = None
+                q_res: dict[str, object] | None = None
+                try:
+                    d_res = fetch_dcf_fundamentals(sym, use_cache=use_cache, force_refresh=False)
+                except Exception:
+                    d_res = None
+                try:
+                    q_res = fetch_qualitative_evidence(
+                        sym, use_cache=use_cache, force_refresh=False
+                    )
+                except Exception:
+                    q_res = None
+                return sym, d_res, q_res
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for sym, d_res, q_res in pool.map(_preload_one, equity_syms):
+                    if isinstance(d_res, dict):
+                        dcf_fundamentals[sym] = d_res
+                    if isinstance(q_res, dict):
+                        qual_evidence[sym] = q_res
 
     progress(0.88, "Building the report...")
 
@@ -348,6 +426,8 @@ def collect_report_data(
         custom_benchmarks=custom_benchmarks,
         is_demo=is_demo,
         radar=radar,
+        dcf_fundamentals=dcf_fundamentals,
+        qual_evidence=qual_evidence,
     )
 
 
@@ -399,11 +479,27 @@ def _report_figure(fig: go.Figure, plot_id: str | None = None) -> go.Figure:
     return fig
 
 
-def _chart_heading(fig: go.Figure) -> str:
+_CHART_TITLE_PL: dict[str, str] = {
+    "Portfolio NAV and contributions": "Wartość portfela i wpłaty",
+    "Monthly deposits": "Wpłaty miesięczne",
+    "Monthly returns": "Miesięczne stopy zwrotu",
+    "Return comparison": "Porównanie stóp zwrotu",
+    "Portfolio vs benchmarks": "Portfel vs benchmarki",
+    "Company P&L": "Wynik wg spółek",
+}
+
+
+def _chart_heading(fig: go.Figure, lang: str = "en") -> str:
     import re
 
-    title = re.split(r"<br\s*/?>", fig.layout.title.text or "", maxsplit=1)[0]
-    title = html_lib.escape(html_lib.unescape(re.sub(r"<[^>]+>", "", title)))
+    raw = re.split(r"<br\s*/?>", fig.layout.title.text or "", maxsplit=1)[0]
+    plain = html_lib.unescape(re.sub(r"<[^>]+>", "", raw))
+    if normalize_language(lang) == "pl":
+        for en_prefix, pl_prefix in _CHART_TITLE_PL.items():
+            if plain.startswith(en_prefix):
+                plain = pl_prefix + plain[len(en_prefix) :]
+                break
+    title = html_lib.escape(plain)
     return f"<div class='chart-heading'><h3>{title}</h3></div>"
 
 
@@ -427,11 +523,15 @@ def _mathjax_bundle() -> str:
     return asset_path("assets", "mathjax", "tex-svg.js").read_text(encoding="utf-8")
 
 
-def _chart(fig: go.Figure, extra_class: str = "", plot_id: str | None = None) -> str:
+def _chart(
+    fig: go.Figure, extra_class: str = "", plot_id: str | None = None, lang: str = "en"
+) -> str:
+    lang = normalize_language(lang)
     cls = f"chart {extra_class}".strip()
     controls = ""
     if plot_id:
         if plot_id in ("chart-nav", "chart-benchmark"):
+            all_lbl = tr(lang, "dep_all")
             controls += (
                 "<div class='chart-ranges' role='group' aria-label='Time range'>"
                 + "".join(
@@ -446,15 +546,18 @@ def _chart(fig: go.Figure, extra_class: str = "", plot_id: str | None = None) ->
                         ("1y", "1Y"),
                         ("3y", "3Y"),
                         ("5y", "5Y"),
-                        ("all", "All"),
+                        ("all", all_lbl),
                     )
                 )
                 + "</div>"
             )
         controls += "<div class='chart-actions'>"
-        controls += "<button type='button' data-chart-export>Save PNG</button></div>"
+        controls += (
+            f"<button type='button' data-chart-export>{html_lib.escape(tr(lang, 'save_png'))}</button>"
+            "</div>"
+        )
         controls = f"<div class='chart-controls' data-chart-target='{plot_id}'>{controls}</div>"
-    header = f"<div class='chart-header'>{_chart_heading(fig)}{controls}</div>"
+    header = f"<div class='chart-header'>{_chart_heading(fig, lang=lang)}{controls}</div>"
     return f"<div class='{cls}' data-chart-box='{plot_id or ''}'>{header}{_fig_html(fig, plot_id)}</div>"
 
 
@@ -526,12 +629,38 @@ def _stat_card(
 # ---------------------------------------------------------------------------
 
 
-def _kpi_section(data: ReportData) -> str:
+def _fx_income_kpi_card(data: ReportData, lang: str = "en") -> str:
+    """Single concise Overview stat summarizing FX gain, conversion fees, and net dividends/interest."""
+    lang = normalize_language(lang)
+    fx_gain = float(data.attribution.fx_gain_pln or 0.0)
+    fx_fee = float(data.conversion_stats.get("total_loss_pln", 0.0) or 0.0)
+    inc_parts: list[str] = []
+    if data.income is not None and not data.income.empty:
+        for _, row in data.income.iterrows():
+            net_val = float(row.get("net_income", 0.0) or 0.0)
+            if abs(net_val) >= 0.01:
+                ccy = str(row.get("currency", "")).upper()
+                inc_parts.append(f"{_fmt_num(net_val, 0)} {ccy}")
+    inc_text = ", ".join(inc_parts[:2]) if inc_parts else "0"
+    sub = f"{tr(lang, 'kpi_fee')} {_fmt_num(fx_fee)} PLN · {tr(lang, 'kpi_inc')} {inc_text}"
+    return _stat_card(
+        tr(lang, "kpi_fx_income"),
+        f"{_fmt_num(fx_gain)} PLN",
+        sub,
+        _tone(fx_gain),
+        metric_key="fx_gain",
+        card_id="kpi-fx-income",
+        extra_cls="kpi-secondary kpi-fx-income",
+    )
+
+
+def _kpi_section(data: ReportData, lang: str = "en") -> str:
+    lang = normalize_language(lang)
     measures = data.measures
     currency = measures.currency
     hero_cards = [
         _stat_card(
-            "Portfolio NAV",
+            tr(lang, "kpi_nav"),
             f"{_fmt_num(measures.final_value)} {currency}",
             "",
             big=True,
@@ -539,7 +668,7 @@ def _kpi_section(data: ReportData) -> str:
             extra_cls="kpi-hero kpi-nav",
         ),
         _stat_card(
-            "Profit / loss",
+            tr(lang, "kpi_pnl"),
             f"{_fmt_num(measures.gain)} {currency}",
             "",
             _tone(measures.gain),
@@ -548,7 +677,7 @@ def _kpi_section(data: ReportData) -> str:
             extra_cls="kpi-hero kpi-pnl",
         ),
         _stat_card(
-            "ROI",
+            tr(lang, "kpi_roi"),
             _fmt_pct(measures.roi),
             "",
             _tone(measures.roi),
@@ -559,28 +688,29 @@ def _kpi_section(data: ReportData) -> str:
     ]
     secondary_cards = [
         _stat_card(
-            "Gross contributions",
+            tr(lang, "kpi_contrib"),
             f"{_fmt_num(measures.invested)} {currency}",
-            f"withdrawals: {_fmt_num(measures.withdrawn)} {currency}",
+            f"{tr(lang, 'kpi_withdrawals')} {_fmt_num(measures.withdrawn)} {currency}",
             metric_key="contributions",
             extra_cls="kpi-secondary",
         ),
         _stat_card(
-            "MWR (XIRR)",
+            tr(lang, "kpi_mwr"),
             _fmt_pct(measures.mwr),
-            f"annualized: {_fmt_pct(measures.xirr)}",
+            f"{tr(lang, 'kpi_annualized')} {_fmt_pct(measures.xirr)}",
             _tone(measures.mwr),
             metric_key="mwr_xirr",
             extra_cls="kpi-secondary",
         ),
         _stat_card(
-            "TWR",
+            tr(lang, "kpi_twr"),
             _fmt_pct(measures.twr),
-            f"annualized: {_fmt_pct(measures.twr_annualized)}",
+            f"{tr(lang, 'kpi_annualized')} {_fmt_pct(measures.twr_annualized)}",
             _tone(measures.twr),
             metric_key="twr",
             extra_cls="kpi-secondary",
         ),
+        _fx_income_kpi_card(data, lang=lang),
     ]
     return (
         "<div class='kpi-stack'>"
@@ -594,7 +724,10 @@ def _kpi_section(data: ReportData) -> str:
     )
 
 
-def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = None) -> str:
+def _risk_cards_html(
+    risk: RiskStats, trade_stats: dict[str, object] | None = None, lang: str = "en"
+) -> str:
+    lang = normalize_language(lang)
     drawdown_period = (
         f"{risk.max_drawdown_start} → {risk.max_drawdown_end}"
         if risk.max_drawdown_start and risk.max_drawdown_end
@@ -610,7 +743,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     has_closed_lots = bool(trade_stats and int(trade_stats.get("closed_lots", 0) or 0) > 0)
 
     mdd_card = _stat_card(
-        "Maximum drawdown",
+        tr(lang, "risk_mdd"),
         _fmt_pct(risk.max_drawdown),
         drawdown_period,
         _tone(risk.max_drawdown),
@@ -618,23 +751,23 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         extra_cls="risk-key",
     )
     sharpe_card = _stat_card(
-        "Sharpe ratio",
+        tr(lang, "risk_sharpe"),
         _fmt_num(risk.sharpe),
         "",
         metric_key="sharpe",
         extra_cls="risk-key",
     )
     vol_card = _stat_card(
-        "Annualized volatility",
+        tr(lang, "risk_vol"),
         _fmt_pct(risk.volatility_annual, sign=False),
         "",
         metric_key="volatility",
         extra_cls="risk-key",
     )
     alpha_card = _stat_card(
-        "Annualized alpha",
+        tr(lang, "risk_alpha"),
         _fmt_pct(alpha_val),
-        f"vs {bench_name}",
+        f"{tr(lang, 'risk_vs')} {bench_name}",
         _tone(alpha_val),
         metric_key="alpha",
     )
@@ -642,25 +775,25 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     primary_cards = [mdd_card, sharpe_card, vol_card]
     detail_cards = [
         _stat_card(
-            "Sortino ratio",
+            tr(lang, "risk_sortino"),
             _fmt_num(risk.sortino),
             "",
             metric_key="sortino",
         ),
         _stat_card(
-            "Beta",
+            tr(lang, "risk_beta"),
             _fmt_num(beta_val),
-            f"vs {bench_name}",
+            f"{tr(lang, 'risk_vs')} {bench_name}",
             metric_key="beta",
         ),
         _stat_card(
-            "Calmar ratio",
+            tr(lang, "risk_calmar"),
             _fmt_num(risk.calmar),
             "",
             metric_key="calmar",
         ),
         _stat_card(
-            "Daily VaR (95%)",
+            tr(lang, "risk_var95"),
             _fmt_pct(risk.var_95_daily),
             "",
             _tone(risk.var_95_daily),
@@ -675,9 +808,9 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         win_cnt = int(trade_stats.get("winning_lots", 0) or 0)
         primary_cards.append(
             _stat_card(
-                "Win rate",
+                tr(lang, "risk_winrate"),
                 _fmt_pct(float(win_rate), sign=False) if win_rate is not None else "—",
-                f"{win_cnt}/{closed_cnt} closed lots",
+                f"{win_cnt}/{closed_cnt} {tr(lang, 'risk_closed_lots')}",
                 "pos" if win_rate is not None and float(win_rate) >= 0.5 else "neutral",
                 metric_key="win_rate",
                 extra_cls="risk-key",
@@ -686,7 +819,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         detail_cards.insert(0, alpha_card)
         detail_cards.append(
             _stat_card(
-                "Profit factor",
+                tr(lang, "risk_pf"),
                 _fmt_num(float(profit_factor)) if profit_factor is not None else "—",
                 "",
                 "pos" if profit_factor is not None and float(profit_factor) >= 1.0 else "neg",
@@ -696,9 +829,9 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     else:
         primary_cards.append(
             _stat_card(
-                "Annualized alpha",
+                tr(lang, "risk_alpha"),
                 _fmt_pct(alpha_val),
-                f"vs {bench_name}",
+                f"{tr(lang, 'risk_vs')} {bench_name}",
                 _tone(alpha_val),
                 metric_key="alpha",
                 extra_cls="risk-key",
@@ -708,10 +841,16 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
     detail_cards.extend(
         [
             _stat_card(
-                "Best month", _fmt_pct(risk.best_month), tone="pos", metric_key="best_month"
+                tr(lang, "risk_best_m"),
+                _fmt_pct(risk.best_month),
+                tone="pos",
+                metric_key="best_month",
             ),
             _stat_card(
-                "Worst month", _fmt_pct(risk.worst_month), tone="neg", metric_key="worst_month"
+                tr(lang, "risk_worst_m"),
+                _fmt_pct(risk.worst_month),
+                tone="neg",
+                metric_key="worst_month",
             ),
         ]
     )
@@ -722,7 +861,7 @@ def _risk_cards_html(risk: RiskStats, trade_stats: dict[str, object] | None = No
         + "</div>"
         + "<details class='details-drawer' id='risk-details-drawer'>"
         + "<summary class='details-drawer-summary'>"
-        + "<span class='drawer-title'>More risk metrics</span>"
+        + f"<span class='drawer-title'>{html_lib.escape(tr(lang, 'risk_more'))}</span>"
         + f"<span class='drawer-meta'><span class='drawer-count'>{len(detail_cards)}</span>"
         + "<span class='drawer-chevron' aria-hidden='true'>▾</span></span>"
         + "</summary>"
@@ -869,7 +1008,25 @@ def _deposits_payload(data: ReportData) -> dict[str, object]:
     }
 
 
-def _deposits_section_html(data: ReportData) -> str:
+_MONTH_LABELS_PL = (
+    "Sty",
+    "Lut",
+    "Mar",
+    "Kwi",
+    "Maj",
+    "Cze",
+    "Lip",
+    "Sie",
+    "Wrz",
+    "Paź",
+    "Lis",
+    "Gru",
+)
+
+
+def _deposits_section_html(data: ReportData, lang: str = "en") -> str:
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     ops = _ensure_deposit_ops(data)
     curr = data.currency.upper()
     total_amt = float(ops["amount"].sum()) if not ops.empty else 0.0
@@ -883,28 +1040,28 @@ def _deposits_section_html(data: ReportData) -> str:
         peak_sub = f"{peak_row['label']} ({int(peak_row['deposit_count'])} ops)"
     else:
         peak_val = f"0.00 {curr}"
-        peak_sub = "no deposits recorded"
+        peak_sub = tr(lang, "dep_no_recorded")
 
     kpis = (
         "<div class='stat-grid deposits-kpis-grid' id='deposits-kpis'>"
         + _stat_card(
-            "Deposited in scope",
+            tr(lang, "dep_in_scope"),
             f"{_fmt_num(total_amt)} {curr}",
-            f"{ops_count} deposit operations",
+            f"{ops_count} {tr(lang, 'dep_ops')}",
             tone="pos" if total_amt > 0 else "neutral",
             big=True,
             card_id="dep-stat-total",
             extra_cls="stat-featured",
         )
         + _stat_card(
-            "Average active month",
+            tr(lang, "dep_avg_month"),
             f"{_fmt_num(avg_month)} {curr}",
-            f"across {active_months} funded months",
+            f"{tr(lang, 'dep_across')} {active_months} {tr(lang, 'dep_funded_months')}",
             big=True,
             card_id="dep-stat-avg",
         )
         + _stat_card(
-            "Highest deposit month",
+            tr(lang, "dep_peak"),
             peak_val,
             peak_sub,
             tone="pos" if total_amt > 0 else "neutral",
@@ -912,9 +1069,9 @@ def _deposits_section_html(data: ReportData) -> str:
             card_id="dep-stat-peak",
         )
         + _stat_card(
-            "Share of total history",
+            tr(lang, "dep_share"),
             "100.00%" if total_amt > 0 else "0.00%",
-            f"lifetime: {_fmt_num(total_amt)} {curr}",
+            f"{tr(lang, 'dep_lifetime')} {_fmt_num(total_amt)} {curr}",
             big=True,
             card_id="dep-stat-share",
         )
@@ -926,14 +1083,15 @@ def _deposits_section_html(data: ReportData) -> str:
         f"<button type='button' class='filter-btn' data-dep-year='{yr}'>{yr}</button>"
         for yr in years
     )
+    m_labels = _MONTH_LABELS_PL if lang == "pl" else MONTH_LABELS
     month_btns = "".join(
         f"<button type='button' class='filter-btn' data-dep-month='{idx}'>{lbl}</button>"
-        for idx, lbl in enumerate(MONTH_LABELS, start=1)
+        for idx, lbl in enumerate(m_labels, start=1)
     )
 
     top10_rows_html = ""
     if top10.empty:
-        top10_html = "<p class='muted'>No deposit operations available.</p>"
+        top10_html = f"<p class='muted'>{t('dep_no_ops')}</p>"
     else:
         for _, r in top10.iterrows():
             ym = html_lib.escape(str(r["year_month"]))
@@ -943,7 +1101,7 @@ def _deposits_section_html(data: ReportData) -> str:
             shr = _fmt_pct(float(r["share_pct"]), sign=False)
             rk = int(r["rank"])
             top10_rows_html += (
-                f"<tr class='clickable-row' data-inspect-ym='{ym}' title='Click to inspect {lbl}'>"
+                f"<tr class='clickable-row' data-inspect-ym='{ym}' title='{lbl}'>"
                 f"<td><b>#{rk}</b></td>"
                 f"<td>{lbl} <span class='muted'>({ym})</span></td>"
                 f"<td>{cnt}</td>"
@@ -953,44 +1111,44 @@ def _deposits_section_html(data: ReportData) -> str:
             )
         top10_html = (
             "<div class='table-wrap' data-no-collapse='1'><table class='data' id='deposits-top10-table'>"
-            "<thead><tr><th>Rank</th><th>Month</th><th>Deposits</th>"
-            f"<th>Total ({curr})</th><th>Share</th></tr></thead>"
+            f"<thead><tr><th>{t('dep_rank')}</th><th>{t('dep_month_col')}</th><th>{t('dep_deposits_col')}</th>"
+            f"<th>{t('dep_total_col')} ({curr})</th><th>{t('dep_share_col')}</th></tr></thead>"
             f"<tbody>{top10_rows_html}</tbody></table></div>"
         )
 
     return (
         "<section id='deposits' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='deposits-overview'>"
-        "<h2>Deposits</h2>"
+        f"<h2>{t('h_deposits')}</h2>"
         f"{kpis}"
         "<div class='interactive-toolbar deposits-toolbar'>"
         "<div class='toolbar-row'>"
-        "<span class='toolbar-label'>Years:</span>"
+        f"<span class='toolbar-label'>{t('dep_years')}</span>"
         "<div class='filter-group' id='dep-year-group'>"
-        "<button type='button' class='filter-btn active' data-dep-year='all'>All</button>"
+        f"<button type='button' class='filter-btn active' data-dep-year='all'>{t('dep_all')}</button>"
         f"{year_btns}"
         "</div>"
         "<div class='filter-group dep-mode-group'>"
-        "<button type='button' class='filter-btn active' data-dep-grouping='timeline'>Timeline</button>"
-        "<button type='button' class='filter-btn' data-dep-grouping='calendar'>By month</button>"
+        f"<button type='button' class='filter-btn active' data-dep-grouping='timeline'>{t('dep_timeline')}</button>"
+        f"<button type='button' class='filter-btn' data-dep-grouping='calendar'>{t('dep_calendar')}</button>"
         "</div>"
         "</div>"
         "<div class='toolbar-row'>"
-        "<span class='toolbar-label'>Month:</span>"
+        f"<span class='toolbar-label'>{t('dep_month')}</span>"
         "<div class='filter-group' id='dep-month-group'>"
-        "<button type='button' class='filter-btn active' data-dep-month='all'>All</button>"
+        f"<button type='button' class='filter-btn active' data-dep-month='all'>{t('dep_all')}</button>"
         f"{month_btns}"
         "</div>"
-        "<button type='button' class='filter-btn dep-reset-btn' id='dep-reset-filters'>Reset</button>"
+        f"<button type='button' class='filter-btn dep-reset-btn' id='dep-reset-filters'>{t('dep_reset')}</button>"
         "</div>"
         "<div class='dep-scope-banner' id='dep-scope-banner' role='status' aria-live='polite'>"
-        f"Scope: <b>All years</b> · <b>All months</b> — {ops_count} deposits totaling <b>{_fmt_num(total_amt)} {curr}</b>"
+        f"{t('dep_scope')} <b>{t('dep_all_years')}</b> · <b>{t('dep_all_months')}</b> — {ops_count} {t('dep_ops')} {t('dep_totaling')} <b>{_fmt_num(total_amt)} {curr}</b>"
         "</div>"
         "</div>"
-        f"<div id='deposits-chart-box'>{_chart(plot_monthly_deposits(ops, data.currency), plot_id='chart-deposits')}</div>"
+        f"<div id='deposits-chart-box'>{_chart(plot_monthly_deposits(ops, data.currency), plot_id='chart-deposits', lang=lang)}</div>"
         "</div>"
         "<div class='panel-block' id='deposits-top10-panel'>"
-        "<h2 id='dep-top10-heading'>Top 10 deposit months</h2>"
+        f"<h2 id='dep-top10-heading'>{t('h_dep_top10')}</h2>"
         f"<div id='deposits-top10-wrap'>{top10_html}</div>"
         "</div>"
         "</section>"
@@ -1007,36 +1165,24 @@ def _ensure_pit38(data: ReportData) -> Pit38Report:
     )
 
 
-def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) -> str:
-    rev = float(summary_dict.get("section_c_revenue_pln", 0.0) or 0.0)
-    costs = float(summary_dict.get("section_c_costs_pln", 0.0) or 0.0)
-    comms = float(summary_dict.get("section_c_commissions_pln", 0.0) or 0.0)
-    net = float(summary_dict.get("section_c_net_pln", 0.0) or 0.0)
-    lots_cnt = int(summary_dict.get("sold_lots_count", 0) or 0)
+def _pit38_cards_for_summary(
+    summary_dict: dict[str, object], scope_label: str, lang: str = "en"
+) -> str:
+    lang = normalize_language(lang)
     sec_c_tax = float(summary_dict.get("section_c_tax_pln", 0.0) or 0.0)
     sec_c_tax_rnd = int(summary_dict.get("section_c_tax_rounded_pln", 0) or 0)
-    sec_c_base_rnd = int(summary_dict.get("section_c_tax_base_rounded_pln", 0) or 0)
-
-    div_cnt = int(summary_dict.get("dividends_count", 0) or 0)
-    div_gross = float(summary_dict.get("dividends_gross_pln", 0.0) or 0.0)
-    div_pl19 = float(summary_dict.get("dividends_polish_tax_19_pln", 0.0) or 0.0)
-    div_wht_paid = float(summary_dict.get("dividends_wht_paid_pln", 0.0) or 0.0)
-    div_wht_cred = float(summary_dict.get("dividends_wht_credit_pln", 0.0) or 0.0)
     div_due = float(summary_dict.get("dividends_tax_due_pln", 0.0) or 0.0)
     div_due_rnd = int(summary_dict.get("dividends_tax_due_rounded_pln", 0) or 0)
-
     tot_tax = float(summary_dict.get("total_tax_due_pln", 0.0) or 0.0)
     tot_tax_rnd = int(summary_dict.get("total_tax_due_rounded_pln", 0) or 0)
+    rnd_lbl = tr(lang, "pit_rounded")
 
-    net_sign = "+" if net > 0 else ""
-    net_label = "Dochód" if net >= 0 else "Strata (0 PLN tax)"
-
-    hero_row = (
+    hero_block = (
         "<div class='pit38-hero-grid'>"
         + _stat_card(
-            f"Total PIT-38 tax payable ({scope_label})",
+            f"{tr(lang, 'pit_total')} ({scope_label})",
             f"{_fmt_num(tot_tax)} PLN",
-            f"rounded: {tot_tax_rnd:,} PLN",
+            f"{rnd_lbl}: {tot_tax_rnd:,} PLN",
             "neg" if tot_tax > 0 else "pos",
             big=True,
             metric_key="pit38_total_tax",
@@ -1045,90 +1191,50 @@ def _pit38_cards_for_summary(summary_dict: dict[str, object], scope_label: str) 
         + "</div>"
     )
 
-    sec_c_row = (
-        "<h3 class='pit38-subhead'>Section C — Equity sales (FIFO, Art. 30b)</h3>"
-        "<div class='stat-grid pit38-grid'>"
+    hairline = (
+        "<div class='pit38-hairline' aria-hidden='true'>"
+        "<span class='pit38-stem'></span>"
+        "<span class='pit38-bar'></span>"
+        "</div>"
+    )
+
+    split_row = (
+        "<div class='pit38-split-grid'>"
         + _stat_card(
-            "Revenue (Przychód)",
-            f"{_fmt_num(rev)} PLN",
-            f"{lots_cnt} FIFO lots · D−1 NBP",
-            "neutral",
-            big=True,
-            metric_key="pit38_revenue",
-        )
-        + _stat_card(
-            "Costs (Koszty)",
-            f"{_fmt_num(costs)} PLN",
-            f"commissions: {_fmt_num(comms)} PLN",
-            "neutral",
-            big=True,
-            metric_key="pit38_costs",
-        )
-        + _stat_card(
-            "Profit / loss",
-            f"{net_sign}{_fmt_num(net)} PLN",
-            net_label,
-            _tone(net),
-            big=True,
-            metric_key="pit38_income",
-        )
-        + _stat_card(
-            "19% tax due",
+            tr(lang, "pit_19"),
             f"{_fmt_num(sec_c_tax)} PLN",
-            f"base {sec_c_base_rnd:,} → {sec_c_tax_rnd:,} PLN",
+            f"{tr(lang, 'pit_eq_sub')} · {rnd_lbl}: {sec_c_tax_rnd:,} PLN",
             "neg" if sec_c_tax > 0 else "pos",
             big=True,
-        )
-        + "</div>"
-    )
-
-    div_row = (
-        "<h3 class='pit38-subhead'>Dividends &amp; foreign WHT (Art. 30a)</h3>"
-        "<div class='stat-grid pit38-grid'>"
-        + _stat_card(
-            "Gross dividends",
-            f"{_fmt_num(div_gross)} PLN",
-            f"{div_cnt} payouts · D−1 NBP",
-            "neutral",
-            big=True,
+            extra_cls="pit38-split-card pit38-split-left",
         )
         + _stat_card(
-            "Polish 19% tax",
-            f"{_fmt_num(div_pl19)} PLN",
-            "",
-            "neutral",
-            big=True,
-        )
-        + _stat_card(
-            "Foreign WHT credit",
-            f"{_fmt_num(div_wht_cred)} PLN",
-            f"paid abroad: {_fmt_num(div_wht_paid)} PLN",
-            "pos" if div_wht_cred > 0 else "neutral",
-            big=True,
-            metric_key="pit38_wht_credit",
-        )
-        + _stat_card(
-            "Dividend tax due",
+            tr(lang, "pit_div"),
             f"{_fmt_num(div_due)} PLN",
-            f"rounded: {div_due_rnd:,} PLN",
+            f"{tr(lang, 'pit_div_sub')} · {rnd_lbl}: {div_due_rnd:,} PLN",
             "neg" if div_due > 0 else "pos",
             big=True,
+            extra_cls="pit38-split-card pit38-split-right",
         )
         + "</div>"
     )
-    return hero_row + sec_c_row + div_row
+    return hero_block + hairline + split_row
 
 
-def _pit38_section_html(data: ReportData) -> str:
+def _pit38_section_html(data: ReportData, lang: str = "en") -> str:
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     pit = _ensure_pit38(data)
     payload = pit.to_payload()
     default_yr = pit.latest_year
     if default_yr is not None and str(default_yr) in payload["by_year"]:
         init_sum = payload["by_year"][str(default_yr)]
-        init_label = f"{default_yr} YTD estimate" if init_sum.get("is_ytd") else str(default_yr)
+        init_label = (
+            f"{default_yr} {tr(lang, 'pit_ytd_est')}" if init_sum.get("is_ytd") else str(default_yr)
+        )
     else:
         init_sum = payload["all_years_summary"]
-        init_label = "All years"
+        init_label = tr(lang, "pit_all_years")
 
     year_btns = []
     for yr in pit.available_years:
@@ -1140,26 +1246,23 @@ def _pit38_section_html(data: ReportData) -> str:
         )
     all_active = " active" if default_yr is None else ""
     year_btns.append(
-        f"<button type='button' class='filter-btn{all_active}' data-pit-year='all'>All</button>"
+        f"<button type='button' class='filter-btn{all_active}' data-pit-year='all'>{t('dep_all')}</button>"
     )
 
-    cards_html = _pit38_cards_for_summary(init_sum, init_label)
+    cards_html = _pit38_cards_for_summary(init_sum, init_label, lang=lang)
 
     return (
         "<section id='pit38' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='pit38-summary-panel'>"
-        "<h2>PIT-38 estimate</h2>"
+        f"<h2>{t('h_pit38')}</h2>"
         "<div class='interactive-toolbar pit38-toolbar'>"
         "<div class='filter-group' id='pit38-year-group'>"
-        "<span class='toolbar-label'>Year:</span>"
+        f"<span class='toolbar-label'>{t('pit_year')}</span>"
         f"{''.join(year_btns)}"
-        "</div>"
-        "<div class='custom-bench-form'>"
-        "<button type='button' id='export-pit38-csv' class='filter-btn'>Export CSV</button>"
         "</div>"
         "</div>"
         f"<div id='pit38-cards-wrap'>{cards_html}</div>"
-        "<p class='pit38-disclaimer'>Verify against your broker PIT-8C before filing.</p>"
+        f"<p class='pit38-disclaimer'>{t('pit_disclaimer')}</p>"
         "</div>"
         "</section>"
     )
@@ -1179,8 +1282,10 @@ _ALLOC_PALETTE = (
 )
 
 
-def _holdings_structure_html(struct: dict[str, object]) -> str:
+def _holdings_structure_html(struct: dict[str, object], lang: str = "en") -> str:
     """Render concise portfolio allocation with exact currency amounts and % weights."""
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     cur = str(struct.get("currency") or "PLN")
     invested_val = float(struct.get("invested_value") or 0.0)
     invested_pct = float(struct.get("invested_pct") or 0.0)
@@ -1194,17 +1299,17 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
     kpi_html = (
         "<div class='stat-grid holdings-kpi-grid'>"
         + _stat_card(
-            "Invested equities",
+            tr(lang, "hold_invested"),
             f"{_fmt_num(invested_val, 2)} {cur}",
-            f"{invested_pct:.1f}% of portfolio · {open_cnt} open",
+            f"{invested_pct:.1f}% {tr(lang, 'hold_of_portfolio')} · {open_cnt} {tr(lang, 'hold_open_short')}",
             "neutral",
             big=True,
             extra_cls="holdings-kpi-indigo",
         )
         + _stat_card(
-            "Cash reserve",
+            tr(lang, "hold_cash"),
             f"{_fmt_num(cash_val, 2)} {cur}",
-            f"{cash_pct:.1f}% of portfolio",
+            f"{cash_pct:.1f}% {tr(lang, 'hold_of_portfolio')}",
             "neutral",
             big=True,
             extra_cls="holdings-kpi-emerald",
@@ -1240,11 +1345,11 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
             )
         holdings_list_html = "".join(holding_rows)
     else:
-        holdings_list_html = "<p class='muted'>No open equity holdings.</p>"
+        holdings_list_html = f"<p class='muted'>{t('hold_no_open')}</p>"
 
     def _group_rows(items: list[dict[str, object]], offset: int = 0) -> str:
         if not items:
-            return "<p class='muted'>No active allocation data.</p>"
+            return f"<p class='muted'>{t('hold_no_alloc')}</p>"
         max_p = max(float(it.get("pct_equities") or 0.0) for it in items) or 1.0
         out = []
         for idx, it in enumerate(items):
@@ -1277,21 +1382,21 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
         + "<div class='holdings-alloc-grid'>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Open holdings</h3>"
-        + f"<span class='alloc-card-tag'>{open_cnt} open</span>"
+        + f"<h3>{t('hold_open')}</h3>"
+        + f"<span class='alloc-card-tag'>{open_cnt} {t('hold_open_short')}</span>"
         + "</div>"
         + f"<div class='alloc-list'>{holdings_list_html}</div>"
         + "</div>"
         + "<div class='alloc-side-stack'>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Sectors</h3>"
+        + f"<h3>{t('hold_sectors')}</h3>"
         + "</div>"
         + f"<div class='alloc-list'>{_group_rows(sectors, offset=0)}</div>"
         + "</div>"
         + "<div class='alloc-card'>"
         + "<div class='alloc-card-head'>"
-        + "<h3>Regions</h3>"
+        + f"<h3>{t('hold_regions')}</h3>"
         + "</div>"
         + f"<div class='alloc-list'>{_group_rows(regions, offset=3)}</div>"
         + "</div>"
@@ -1300,22 +1405,19 @@ def _holdings_structure_html(struct: dict[str, object]) -> str:
     )
 
 
-def _holdings_radar_panel_html() -> str:
+def _holdings_radar_panel_html(lang: str = "en") -> str:
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     return (
         "<div class='panel-block ai-radar-panel' id='holdings-radar-panel'>"
         "<div class='radar-header'>"
         "<div class='radar-title-row'>"
-        "<h2>Earnings &amp; Revisions Radar</h2>"
+        f"<h2>{t('h_radar')}</h2>"
         "<div id='radar-source-pills' class='radar-source-pills'></div>"
         "</div>"
-        "<div class='radar-actions'>"
-        "<button type='button' id='radar-refresh-btn' class='filter-btn radar-refresh-btn'>Refresh</button>"
         "</div>"
-        "</div>"
-        "<div id='radar-status-note' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
         "<div id='radar-kpi-row' class='radar-kpi-grid'></div>"
         "<div id='radar-table-wrap' class='table-wrap' data-no-collapse='1'></div>"
-        "<div id='radar-news-wrap' class='radar-news-wrap'></div>"
         "</div>"
     )
 
@@ -1323,51 +1425,27 @@ def _holdings_radar_panel_html() -> str:
 def _ai_section_html(
     data: ReportData,
     ai_status: dict[str, object],
+    lang: str = "en",
 ) -> str:
-    configured = bool(ai_status.get("configured"))
-    source = str(ai_status.get("source", "none"))
-    fh_configured = bool(ai_status.get("finnhub_configured"))
-    fh_source = str(ai_status.get("finnhub_source", "none"))
-    current_model = str(ai_status.get("model", DEFAULT_GEMINI_MODEL))
-    models = list(ai_status.get("models") or AVAILABLE_GEMINI_MODELS)
-
-    def _source_nice(src: str) -> str:
-        if src == ".env":
-            return ".env"
-        if src == "local_config":
-            return "local config"
-        if src == "demo":
-            return "demo"
-        return src or "environment"
-
-    if data.is_demo:
-        status_cls = "is-demo"
-        status_label = "Demo · BYOK ready"
-    elif configured and fh_configured:
-        status_cls = "is-ready"
-        status_label = "Gemini + Finnhub"
-    elif configured:
-        status_cls = "is-ready"
-        status_label = f"Gemini ({_source_nice(source)})"
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
+    agy_available = bool(ai_status.get("agy_available"))
+    active_provider = str(ai_status.get("provider") or ("agy" if agy_available else "gemini_api"))
+    if active_provider == "agy" and not agy_available and not data.is_demo:
+        active_provider = "gemini_api"
+    gemini_models = list(ai_status.get("models") or AVAILABLE_GEMINI_MODELS)
+    agy_models = list(ai_status.get("agy_models") or [])
+    if agy_models and (active_provider == "agy" or data.is_demo):
+        active_models = agy_models
+        current_model = str(ai_status.get("agy_model") or DEFAULT_AGY_MODEL)
     else:
-        status_cls = "is-setup"
-        status_label = "Add API Key"
-
-    google_chip = (
-        f"<span class='ai-key-state is-on' id='ai-google-status'>Connected ({html_lib.escape(_source_nice(source))})</span>"
-        if configured
-        else "<span class='ai-key-state is-off' id='ai-google-status'>Not configured</span>"
-    )
-    finnhub_chip = (
-        f"<span class='ai-key-state is-on' id='ai-finnhub-status'>Connected ({html_lib.escape(_source_nice(fh_source))})</span>"
-        if fh_configured
-        else "<span class='ai-key-state is-opt' id='ai-finnhub-status'>Optional</span>"
-    )
+        active_models = gemini_models
+        current_model = str(ai_status.get("model", DEFAULT_GEMINI_MODEL))
 
     model_options = "".join(
         f"<option value='{html_lib.escape(m['id'])}' {'selected' if m['id'] == current_model else ''}>"
         f"{html_lib.escape(m['label'])} · {html_lib.escape(m['badge'])}</option>"
-        for m in models
+        for m in active_models
     )
 
     return (
@@ -1376,73 +1454,39 @@ def _ai_section_html(
         "<div class='ai-studio-header'>"
         "<div class='ai-title-stack'>"
         "<div class='ai-eyebrow-row'>"
-        "<span class='ai-badge-spark'>Portfolio AI Insights</span>"
-        f"<span class='ai-status-pill {status_cls}' id='ai-key-status-pill'>{html_lib.escape(status_label)}</span>"
+        f"<span class='ai-badge-spark'>{t('ai_badge')}</span>"
         "</div>"
         "</div>"
         "<div class='ai-controls-bar'>"
         "<label class='ai-ctrl-frame is-model'>"
-        "<span class='ai-ctrl-tag'>Model</span>"
+        f"<span class='ai-ctrl-tag'>{t('ai_model')}</span>"
         f"<select id='ai-model-select' class='ai-ctrl-select'>{model_options}</select>"
         "</label>"
-        "<label class='ai-ctrl-frame is-lang'>"
-        "<span class='ai-ctrl-tag'>Language</span>"
-        "<select id='ai-lang-select' class='ai-ctrl-select'>"
-        "<option value='en' selected>English</option>"
-        "<option value='pl'>Polski</option>"
-        "</select>"
-        "</label>"
-        "<div class='ai-btn-group'>"
-        "<button type='button' id='ai-chat-clear-btn' class='ai-ctrl-btn is-new'>New chat</button>"
-        "<button type='button' id='ai-settings-toggle' class='ai-ctrl-btn is-keys' aria-expanded='false'>API Keys</button>"
         "</div>"
-        "</div>"
-        "</div>"
-        "<div id='ai-settings-drawer' class='ai-settings-drawer' hidden>"
-        "<div class='ai-settings-head'>"
-        "<strong>Bring Your Own Keys (BYOK)</strong>"
-        "<p>Stored strictly on your computer (never bundled or committed). Free keys: "
-        "<b>aistudio.google.com/apikey</b> &amp; <b>finnhub.io</b>.</p>"
-        "</div>"
-        "<div class='ai-keys-grid'>"
-        "<div class='ai-key-field'>"
-        f"<div class='ai-key-label-row'><label for='ai-api-key-input'>Google AI Studio</label>{google_chip}</div>"
-        "<input type='password' id='ai-api-key-input' class='search-input ai-key-input' "
-        "autocomplete='off' spellcheck='false' placeholder='Paste Google AI Studio key...'>"
-        "</div>"
-        "<div class='ai-key-field'>"
-        f"<div class='ai-key-label-row'><label for='ai-finnhub-key-input'>Finnhub (optional)</label>{finnhub_chip}</div>"
-        "<input type='password' id='ai-finnhub-key-input' class='search-input ai-key-input' "
-        "autocomplete='off' spellcheck='false' placeholder='Paste Finnhub key (optional)...'>"
-        "</div>"
-        "</div>"
-        "<div class='ai-settings-actions'>"
-        "<button type='button' id='ai-save-key-btn' class='bench-add-btn'>Save</button>"
-        "<button type='button' id='ai-clear-key-btn' class='filter-btn'>Clear</button>"
-        "</div>"
-        "<div id='ai-settings-feedback' class='ai-inline-feedback' role='status' aria-live='polite'></div>"
         "</div>"
         "<div id='ai-starter-prompts' class='ai-starter-grid' aria-label='Suggested questions'></div>"
         "<div id='ai-chat-thread' class='ai-chat-thread' aria-live='polite'></div>"
         "<form id='ai-chat-form' class='ai-chat-composer'>"
         "<input type='text' id='ai-chat-input' class='search-input ai-chat-input' "
-        "placeholder='Ask about your portfolio...'>"
-        "<button type='submit' id='ai-chat-send-btn' class='ai-primary-btn ai-send-btn'>Send</button>"
+        f"placeholder='{t('ai_placeholder')}'>"
+        f"<button type='submit' id='ai-chat-send-btn' class='ai-primary-btn ai-send-btn'>{t('ai_send')}</button>"
         "</form>"
-        "<p class='pit38-disclaimer'>Informational AI analysis only — not licensed investment or tax advice.</p>"
+        f"<p class='pit38-disclaimer'>{t('ai_disclaimer')}</p>"
         "</div>"
         "</section>"
     )
 
 
-def _metric_popover_html(generated: str, data_notice: str) -> str:
+def _metric_popover_html(generated: str, data_notice: str, lang: str = "en") -> str:
+    lang = normalize_language(lang)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     return (
         "<div id='metric-backdrop' class='metric-backdrop' hidden></div>"
         "<div id='metric-popover' class='metric-popover metric-popover-short' role='dialog' "
         "aria-modal='false' aria-labelledby='metric-popover-title' tabindex='-1' hidden>"
         "<div class='metric-popover-header'>"
         "<div>"
-        "<div class='metric-popover-eyebrow'>Indicator</div>"
+        f"<div class='metric-popover-eyebrow'>{t('metric_eyebrow')}</div>"
         "<h4 id='metric-popover-title' class='metric-popover-title'></h4>"
         "</div>"
         "<button type='button' id='metric-popover-close' class='metric-popover-close' "
@@ -1450,32 +1494,32 @@ def _metric_popover_html(generated: str, data_notice: str) -> str:
         "</div>"
         "<p id='metric-popover-summary' class='metric-popover-summary'></p>"
         "<div class='metric-popover-current'>"
-        "<span class='metric-popover-kicker'>This portfolio</span>"
+        f"<span class='metric-popover-kicker'>{t('metric_this_portfolio')}</span>"
         "<strong id='metric-popover-value'></strong>"
         "</div>"
-        "<button type='button' id='metric-popover-learn' class='metric-learn-btn'>Learn more</button>"
+        f"<button type='button' id='metric-popover-learn' class='metric-learn-btn'>{t('metric_learn_more')}</button>"
         "</div>"
         "<div id='indicator-guide' class='indicator-guide' hidden>"
         "<div class='guide-topbar'>"
-        "<button type='button' id='guide-back' class='guide-back'>← Back</button>"
+        f"<button type='button' id='guide-back' class='guide-back'>{t('guide_back')}</button>"
         "<div class='guide-nav'>"
-        "<button type='button' id='guide-prev' class='guide-nav-btn'>Previous</button>"
-        "<label class='guide-jump-label'>Indicator"
+        f"<button type='button' id='guide-prev' class='guide-nav-btn'>{t('guide_prev')}</button>"
+        f"<label class='guide-jump-label'>{t('metric_eyebrow')}"
         "<select id='guide-jump'></select>"
         "</label>"
-        "<button type='button' id='guide-next' class='guide-nav-btn'>Next</button>"
+        f"<button type='button' id='guide-next' class='guide-nav-btn'>{t('guide_next')}</button>"
         "</div>"
         "</div>"
         "<article class='guide-article'>"
-        "<p class='guide-kicker'>Indicator guide</p>"
+        f"<p class='guide-kicker'>{t('guide_kicker')}</p>"
         "<h2 id='guide-title'></h2>"
         "<p id='guide-summary' class='guide-summary'></p>"
-        "<div class='guide-current'><span>This portfolio</span><strong id='guide-value'></strong></div>"
-        "<section><h3>What it measures</h3><p id='guide-explanation'></p></section>"
-        "<section><h3>Formula</h3><div id='guide-formula' class='guide-formula'></div></section>"
-        "<section><h3>Calculation for this portfolio</h3><ol id='guide-steps' class='guide-steps'></ol></section>"
-        "<section><h3>Simple example</h3><p id='guide-example'></p></section>"
-        "<section><h3>Reference ranges</h3><p id='guide-range-note' class='guide-range-note'></p>"
+        f"<div class='guide-current'><span>{t('metric_this_portfolio')}</span><strong id='guide-value'></strong></div>"
+        f"<section><h3>{t('guide_measures')}</h3><p id='guide-explanation'></p></section>"
+        f"<section><h3>{t('guide_formula')}</h3><div id='guide-formula' class='guide-formula'></div></section>"
+        f"<section><h3>{t('guide_calc')}</h3><ol id='guide-steps' class='guide-steps'></ol></section>"
+        f"<section><h3>{t('guide_example')}</h3><p id='guide-example'></p></section>"
+        f"<section><h3>{t('guide_ranges')}</h3><p id='guide-range-note' class='guide-range-note'></p>"
         "<div id='guide-ranges' class='metric-ranges-list'></div></section>"
         "</article>"
         "</div>"
@@ -1483,23 +1527,23 @@ def _metric_popover_html(generated: str, data_notice: str) -> str:
         "aria-modal='false' aria-labelledby='about-popover-title' tabindex='-1' hidden>"
         "<div class='metric-popover-header'>"
         "<div>"
-        "<div class='metric-popover-eyebrow'>Report metadata</div>"
+        f"<div class='metric-popover-eyebrow'>{t('about_meta')}</div>"
         f"<h4 id='about-popover-title' class='metric-popover-title'>Stock Portfolio Tracker v{__version__}</h4>"
         "</div>"
         "<button type='button' id='about-popover-close' class='metric-popover-close' "
         "aria-label='Close about dialog'>×</button>"
         "</div>"
         "<div class='metric-popover-section'>"
-        "<div class='metric-popover-kicker'>Last generated (Poland)</div>"
+        f"<div class='metric-popover-kicker'>{t('about_generated')}</div>"
         f"<p id='live-generated'>{html_lib.escape(generated)}</p>"
         "</div>"
         "<div class='metric-popover-section'>"
-        "<div class='metric-popover-kicker'>Data sources</div>"
+        f"<div class='metric-popover-kicker'>{t('about_sources')}</div>"
         f"<p id='about-data-notice'>{html_lib.escape(data_notice)}</p>"
         "</div>"
         "<div class='metric-popover-section metric-popover-example-box'>"
-        "<div class='metric-popover-kicker'>Disclaimer</div>"
-        "<p>For educational portfolio analysis only; not investment, legal, or tax advice.</p>"
+        f"<div class='metric-popover-kicker'>{t('about_disclaimer_lbl')}</div>"
+        f"<p>{t('about_disclaimer_txt')}</p>"
         "</div>"
         "</div>"
         "<div id='chart-hover-card' class='chart-hover-card' hidden aria-hidden='true'></div>"
@@ -1528,11 +1572,13 @@ _DESIGN_CSS = """
   --font-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, ui-monospace, monospace;
 }
 body {
+  min-height: 100vh;
   background:
     radial-gradient(ellipse 68% 42% at 6% -6%, rgba(99, 102, 241, 0.13) 0%, transparent 56%),
     radial-gradient(ellipse 62% 38% at 94% -4%, rgba(16, 185, 129, 0.12) 0%, transparent 54%),
     radial-gradient(ellipse 52% 32% at 52% 0%, rgba(236, 72, 153, 0.07) 0%, transparent 52%),
     var(--bg);
+  background-repeat: no-repeat;
 }
 .hero-title-group h1 { letter-spacing: -0.03em; }
 .panel-block {
@@ -1570,7 +1616,7 @@ body {
 }
 .stat-grid.kpi-secondary-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin: 0;
 }
@@ -1654,6 +1700,7 @@ body {
 .stat.kpi-secondary:nth-child(1) { border-left: 3px solid #4f46e5; }
 .stat.kpi-secondary:nth-child(2) { border-left: 3px solid #0284c7; }
 .stat.kpi-secondary:nth-child(3) { border-left: 3px solid #7c3aed; }
+.stat.kpi-secondary:nth-child(4) { border-left: 3px solid #0d9488; }
 .stat.kpi-secondary .stat-label-row {
   width: 100%;
   justify-content: space-between;
@@ -2312,6 +2359,11 @@ a.radar-news-headline:hover { color: #4f46e5; text-decoration: underline; }
   box-shadow: 0 4px 12px -8px rgba(79, 70, 229, 0.35);
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.ai-ctrl-frame.is-engine {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+  border-color: #6ee7b7;
+}
+.ai-ctrl-frame.is-engine .ai-ctrl-tag { color: #047857; }
 .ai-ctrl-frame.is-model {
   background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
   border-color: #a5b4fc;
@@ -2963,83 +3015,250 @@ header.hero {
   box-shadow: 0 0 8px rgba(225, 29, 72, 0.6);
 }
 
-/* Centered, Enlarged, Interactive Navigation Dock + Hover Previews */
+/* Spatial 8-Tile Bento Hub -> Minimized Interactive Dock + Fast GPU Transitions */
+body.hub-mode {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+body.hub-mode .container {
+  width: 100%;
+  max-width: none !important;
+  min-height: 100vh;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0 32px 24px !important;
+}
 .section-switcher-wrap {
   position: relative;
-  margin: 20px 0 22px;
+  margin: 14px 0 18px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
 }
+body.hub-mode .section-switcher-wrap {
+  flex: 1 1 auto;
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: stretch;
+  margin: 18px 0 8px !important;
+  gap: 14px;
+}
+.hub-home-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(79, 70, 229, 0.22);
+  color: #3730a3;
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 750;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px -6px rgba(79, 70, 229, 0.25);
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.hub-home-btn:hover {
+  background: #eef2ff;
+  border-color: #818cf8;
+  transform: translateY(-1px);
+}
+body.hub-mode .hub-home-btn { display: none; }
+
 .nav-clouds {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 7px 8px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid rgba(15, 23, 42, 0.11);
+  gap: 5px;
+  padding: 6px 8px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.1);
   border-radius: 18px;
-  box-shadow: 0 6px 22px -10px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.05);
 }
+body.hub-mode .nav-clouds {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  width: 100%;
+  max-width: none;
+  min-height: calc(100vh - 188px);
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+body.hub-mode .nav-cloud { grid-column: span 3; }
+body.hub-mode .nav-cloud:nth-child(n+5) { grid-column: span 4; }
+body.hub-mode .view-mode-btn {
+  align-self: center;
+  margin-top: 2px;
+}
+
 .nav-cloud {
   appearance: none;
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 12px;
-  padding: 11px 16px;
+  padding: 9px 11px;
   color: #334155;
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.18s ease;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
+.nav-cloud .tile-head { display: contents; }
+.nav-cloud .tile-icon-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.nav-cloud .tile-footer { display: none; }
+
+/* Per-tile vibrant fintech identity variables */
+.nav-cloud[data-target="overview"]   { --t-accent: #4f46e5; --t-bg: #eef2ff; --t-border: #c7d2fe; --t-ink: #3730a3; --t-glow: rgba(79, 70, 229, 0.24); }
+.nav-cloud[data-target="deposits"]   { --t-accent: #059669; --t-bg: #ecfdf5; --t-border: #a7f3d0; --t-ink: #065f46; --t-glow: rgba(5, 150, 105, 0.22); }
+.nav-cloud[data-target="benchmarks"] { --t-accent: #0284c7; --t-bg: #e0f2fe; --t-border: #bae6fd; --t-ink: #075985; --t-glow: rgba(2, 132, 199, 0.22); }
+.nav-cloud[data-target="holdings"]   { --t-accent: #d97706; --t-bg: #fef3c7; --t-border: #fde68a; --t-ink: #92400e; --t-glow: rgba(217, 119, 6, 0.22); }
+.nav-cloud[data-target="pit38"]      { --t-accent: #e11d48; --t-bg: #ffe4e6; --t-border: #fecdd3; --t-ink: #9f1239; --t-glow: rgba(225, 29, 72, 0.22); }
+.nav-cloud[data-target="analysis"]   { --t-accent: #0891b2; --t-bg: #ecfeff; --t-border: #a5f3fc; --t-ink: #155e75; --t-glow: rgba(8, 145, 178, 0.26); }
+.nav-cloud[data-target="dcf"]        { --t-accent: #0891b2; --t-bg: #ecfeff; --t-border: #a5f3fc; --t-ink: #155e75; --t-glow: rgba(8, 145, 178, 0.24); }
+.nav-cloud[data-target="qual"]       { --t-accent: #db2777; --t-bg: #fdf2f8; --t-border: #fbcfe8; --t-ink: #9d174d; --t-glow: rgba(219, 39, 119, 0.24); }
+.nav-cloud[data-target="ai"]         { --t-accent: #7c3aed; --t-bg: #f5f3ff; --t-border: #ddd6fe; --t-ink: #5b21b6; --t-glow: rgba(124, 58, 237, 0.28); }
+
+.nav-cloud .nav-icon { color: var(--t-accent, #4f46e5); }
 .nav-cloud:hover {
-  color: #0f172a;
-  background: #f1f5f9;
+  color: var(--t-ink, #0f172a);
+  background: var(--t-bg, #f1f5f9);
+  border-color: var(--t-border, transparent);
   transform: translateY(-2px);
-  box-shadow: 0 8px 18px -12px rgba(15, 23, 42, 0.32);
 }
-.nav-cloud[data-target="overview"] .nav-icon { color: #4f46e5; }
-.nav-cloud[data-target="deposits"] .nav-icon { color: #059669; }
-.nav-cloud[data-target="benchmarks"] .nav-icon { color: #0284c7; }
-.nav-cloud[data-target="holdings"] .nav-icon { color: #d97706; }
-.nav-cloud[data-target="costs"] .nav-icon { color: #0d9488; }
-.nav-cloud[data-target="pit38"] .nav-icon { color: #e11d48; }
-.nav-cloud[data-target="ai"] .nav-icon { color: #7c3aed; }
-
-.nav-cloud[data-target="overview"]:hover { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
-.nav-cloud[data-target="deposits"]:hover { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
-.nav-cloud[data-target="benchmarks"]:hover { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
-.nav-cloud[data-target="holdings"]:hover { background: #fef3c7; border-color: #fde68a; color: #92400e; }
-.nav-cloud[data-target="costs"]:hover { background: #ccfbf1; border-color: #99f6e4; color: #115e59; }
-.nav-cloud[data-target="pit38"]:hover { background: #ffe4e6; border-color: #fecdd3; color: #9f1239; }
-.nav-cloud[data-target="ai"]:hover { background: #f5f3ff; border-color: #c4b5fd; color: #5b21b6; }
-
-.nav-cloud[data-target="overview"].active { background: #eef2ff; color: #3730a3; border-color: #a5b4fc; box-shadow: 0 4px 12px -6px rgba(79, 70, 229, 0.45); }
-.nav-cloud[data-target="deposits"].active { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; box-shadow: 0 4px 12px -6px rgba(5, 150, 105, 0.45); }
-.nav-cloud[data-target="benchmarks"].active { background: #e0f2fe; color: #075985; border-color: #7dd3fc; box-shadow: 0 4px 12px -6px rgba(2, 132, 199, 0.45); }
-.nav-cloud[data-target="holdings"].active { background: #fef3c7; color: #92400e; border-color: #fcd34d; box-shadow: 0 4px 12px -6px rgba(217, 119, 6, 0.45); }
-.nav-cloud[data-target="costs"].active { background: #ccfbf1; color: #115e59; border-color: #5eead4; box-shadow: 0 4px 12px -6px rgba(13, 148, 136, 0.45); }
-.nav-cloud[data-target="pit38"].active { background: #ffe4e6; color: #9f1239; border-color: #fda4af; box-shadow: 0 4px 12px -6px rgba(225, 29, 72, 0.45); }
+.nav-cloud.active {
+  background: var(--t-bg, #eef2ff);
+  color: var(--t-ink, #3730a3);
+  border-color: var(--t-border, #a5b4fc);
+  box-shadow: 0 4px 10px -6px var(--t-glow, rgba(79, 70, 229, 0.4));
+}
 .nav-cloud[data-target="ai"].active,
 .nav-cloud[data-target="ai"].active:hover {
   background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 58%, #db2777 100%);
   color: #ffffff;
   border-color: transparent;
-  box-shadow: 0 8px 20px -8px rgba(124, 58, 237, 0.65);
+  box-shadow: 0 8px 18px -8px rgba(124, 58, 237, 0.6);
 }
 .nav-cloud[data-target="ai"].active .nav-icon { color: #ffffff; }
+
+/* Hub Mode — Full-Viewport Minimalist 4x2 Bento Launch Tiles */
+body.hub-mode .nav-cloud {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  text-align: left;
+  height: 100%;
+  min-height: 210px;
+  padding: clamp(22px, 2.4vw, 32px);
+  border-radius: 24px;
+  white-space: normal;
+  overflow: hidden;
+  background: linear-gradient(155deg, #ffffff 0%, #ffffff 55%, var(--t-bg, #eef2ff) 100%);
+  border: 1.5px solid var(--t-border, rgba(15, 23, 42, 0.1));
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 16px 32px -20px var(--t-glow, rgba(15, 23, 42, 0.2));
+  animation: hubTileIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--tile-idx, 0) * 22ms) both;
+}
+@keyframes hubTileIn {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+body.hub-mode .nav-cloud::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, var(--t-accent, #4f46e5), transparent 90%);
+  opacity: 0.9;
+}
+body.hub-mode .nav-cloud:hover {
+  transform: translate3d(0, -4px, 0);
+  border-color: var(--t-accent, #4f46e5);
+  box-shadow: 0 20px 36px -18px var(--t-glow, rgba(79, 70, 229, 0.32)), 0 0 0 1px var(--t-border, #c7d2fe);
+}
+body.hub-mode .nav-cloud .tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 14px;
+}
+body.hub-mode .nav-cloud .tile-icon-box {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--t-bg, #eef2ff);
+  border: 1px solid var(--t-border, #c7d2fe);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.hub-mode .nav-cloud:hover .tile-icon-box { transform: scale(1.06); }
+body.hub-mode .nav-cloud .nav-icon { width: 25px; height: 25px; }
+body.hub-mode .nav-cloud .cloud-title {
+  font-size: clamp(19px, 1.55vw, 23px);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #0f172a;
+  margin-bottom: auto;
+}
+body.hub-mode .nav-cloud .tile-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 18px;
+  width: 100%;
+  padding-top: 14px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+body.hub-mode .nav-cloud .tile-stat {
+  font-size: clamp(22px, 1.9vw, 28px);
+  font-weight: 850;
+  letter-spacing: -0.03em;
+  color: var(--t-ink, #0f172a);
+  line-height: 1.1;
+}
+body.hub-mode .nav-cloud[data-target="ai"] {
+  background: linear-gradient(145deg, #4f46e5 0%, #7c3aed 56%, #db2777 100%);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 20px 38px -18px rgba(124, 58, 237, 0.55);
+}
+body.hub-mode .nav-cloud[data-target="ai"]::before { display: none; }
+body.hub-mode .nav-cloud[data-target="ai"] .tile-icon-box {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+body.hub-mode .nav-cloud[data-target="ai"] .nav-icon,
+body.hub-mode .nav-cloud[data-target="ai"] .cloud-title,
+body.hub-mode .nav-cloud[data-target="ai"] .tile-stat { color: #ffffff; }
+body.hub-mode .nav-cloud[data-target="ai"] .tile-footer { border-top-color: rgba(255, 255, 255, 0.2); }
+body.hub-mode .nav-cloud[data-target="ai"] .nav-pill-tag { background: rgba(255, 255, 255, 0.24); color: #ffffff; }
+
 .nav-pill-tag {
+  order: 3;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.05em;
@@ -3048,21 +3267,22 @@ header.hero {
   background: #ede9fe;
   color: #6d28d9;
 }
+body.hub-mode .nav-pill-tag { order: 0; }
 .nav-cloud[data-target="ai"].active .nav-pill-tag {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
 .nav-icon {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   opacity: 0.92;
-  transition: opacity 0.15s ease, transform 0.18s ease;
+  transition: opacity 0.14s ease, transform 0.16s ease;
 }
-.nav-cloud:hover .nav-icon { opacity: 1; transform: scale(1.1); }
+.nav-cloud:hover .nav-icon { opacity: 1; transform: scale(1.06); }
 .nav-cloud.active .nav-icon { opacity: 1; }
 .cloud-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: -0.012em;
 }
@@ -3071,14 +3291,14 @@ header.hero {
   border: 1px solid var(--border);
   color: #475569;
   border-radius: 12px;
-  padding: 11px 15px;
-  font-size: 13px;
+  padding: 9px 12px;
+  font-size: 12px;
   font-weight: 650;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
   box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
 }
 .view-mode-btn:hover, .view-mode-btn.active {
   color: #3730a3;
@@ -3101,15 +3321,14 @@ header.hero {
   gap: 3px;
   padding: 10px;
   background: radial-gradient(circle at 30% 25%, #ffffff 0%, var(--nhp-bg, #eef2ff) 100%);
-  backdrop-filter: blur(12px);
   border: 2.5px solid var(--nhp-accent, #4f46e5);
-  box-shadow: 0 18px 36px -14px rgba(15, 23, 42, 0.28), 0 0 0 4px rgba(255, 255, 255, 0.85);
-  animation: navCircleIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 14px 28px -12px rgba(15, 23, 42, 0.24), 0 0 0 3px rgba(255, 255, 255, 0.9);
+  animation: navCircleIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .nav-hover-preview[hidden] { display: none !important; }
 @keyframes navCircleIn {
-  from { opacity: 0; transform: translateY(6px) scale(0.86); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 5px, 0) scale(0.9); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 .nhp-icon {
   display: inline-flex;
@@ -3132,26 +3351,54 @@ header.hero {
   color: #334155;
   white-space: pre-line;
 }
+@media (max-width: 1080px) {
+  body.hub-mode .nav-clouds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    min-height: 0;
+  }
+  body.hub-mode .nav-cloud,
+  body.hub-mode .nav-cloud:nth-child(n+5) { grid-column: auto; }
+}
 @media (max-width: 820px) {
   .nav-clouds { width: 100%; }
   .nav-cloud { flex: 1 1 auto; justify-content: center; padding: 9px 11px; }
   .nav-hover-preview { display: none !important; }
 }
+@media (max-width: 580px) {
+  body.hub-mode .nav-clouds { grid-template-columns: 1fr; }
+}
 
-/* Tab Panels */
+/* Tab Panels with Pure GPU Zoom Transitions & Smooth Scroll-Reveal */
 .tab-panel {
   display: none;
-  animation: panelFadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: var(--zoom-ox, 50%) 0%;
 }
 .tab-panel.active, body.show-all-sections .tab-panel { display: block; }
+body.show-all-sections .ca-subpanel[hidden] { display: block !important; }
+.tab-panel.is-zooming-in {
+  animation: panelZoomIn 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 body.show-all-sections .tab-panel {
   margin-bottom: 42px;
   padding-bottom: 28px;
   border-bottom: 1px solid var(--border);
 }
-@keyframes panelFadeIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+@keyframes panelZoomIn {
+  from { opacity: 0; transform: scale(0.985) translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: scale(1) translate3d(0, 0, 0); }
+}
+
+.reveal-item {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms),
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms);
+}
+.reveal-item.is-revealed {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 .panel-block { margin: 20px 0; }
 .panel-block:first-child { margin-top: 4px; }
@@ -3418,8 +3665,7 @@ td.live-updated { animation: cellFlash 1.1s ease-out; }
 .metric-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.34);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.44);
   z-index: 1190;
 }
 .metric-popover {
@@ -3511,12 +3757,11 @@ td.live-updated { animation: cellFlash 1.1s ease-out; }
   pointer-events: none;
   min-width: 248px;
   max-width: 344px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
   border-radius: 13px;
   padding: 11px 14px;
-  box-shadow: 0 18px 40px -10px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(79, 70, 229, 0.06);
+  box-shadow: 0 16px 34px -10px rgba(15, 23, 42, 0.22);
   color: #0f172a;
 }
 .chc-header {
@@ -3651,8 +3896,7 @@ td.live-updated { animation: cellFlash 1.1s ease-out; }
   justify-content: space-between;
   gap: 10px;
   padding: 12px 20px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(10px);
+  background: #ffffff;
   border-bottom: 1px solid var(--border);
 }
 .guide-back, .guide-nav-btn {
@@ -3864,36 +4108,687 @@ tr.clickable-row.is-selected { background: #eef2ff !important; }
 .pit38-hero-grid {
   display: flex;
   justify-content: center;
-  margin: 16px auto 12px;
+  width: 100%;
+  margin: 18px auto 0;
 }
 .pit38-total-card {
-  min-width: min(460px, 100%);
-  max-width: 580px;
+  min-width: min(440px, 100%);
+  max-width: 520px;
+  align-items: center !important;
+  text-align: center !important;
+  padding: 26px 34px !important;
+  border-radius: 20px !important;
+  background: linear-gradient(155deg, #fff5f6 0%, #ffffff 62%, #f5f7ff 100%) !important;
+  border: 1px solid rgba(225, 29, 72, 0.24) !important;
+  border-top: 3.5px solid #e11d48 !important;
+  box-shadow: 0 14px 32px -20px rgba(225, 29, 72, 0.24) !important;
+}
+.pit38-total-card .stat-label-row { justify-content: center; }
+.pit38-total-card .stat-value { font-size: clamp(30px, 2.7vw, 40px); margin: 10px 0 4px; }
+.pit38-hairline {
+  position: relative;
+  width: min(360px, 60%);
+  height: 28px;
+  margin: 0 auto;
+}
+.pit38-stem {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 1.5px;
+  height: 15px;
+  background: rgba(100, 116, 139, 0.34);
+  transform: translateX(-50%);
+}
+.pit38-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 14px;
+  height: 14px;
+  border-top: 1.5px solid rgba(100, 116, 139, 0.34);
+  border-left: 1.5px solid rgba(100, 116, 139, 0.34);
+  border-right: 1.5px solid rgba(100, 116, 139, 0.34);
+  border-radius: 8px 8px 0 0;
+}
+.pit38-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 720px;
+  margin: 0 auto 10px;
+}
+.pit38-split-card {
+  max-width: none !important;
+  min-width: 0 !important;
+  width: 100%;
   align-items: center !important;
   text-align: center !important;
   padding: 22px 26px !important;
-  background: linear-gradient(145deg, #fff1f2 0%, #ffffff 55%, #eef2ff 100%) !important;
-  border-color: rgba(225, 29, 72, 0.28) !important;
-  border-top: 4px solid #e11d48 !important;
+  border-radius: 18px !important;
 }
-.pit38-total-card .stat-label-row { justify-content: center; }
-.pit38-total-card .stat-value { font-size: clamp(26px, 2.4vw, 34px); }
-.pit38-subhead {
-  margin: 20px 0 10px;
-  font-size: 12.5px;
-  font-weight: 750;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #475569;
-  text-align: left;
+.pit38-split-card .stat-label-row { justify-content: center; }
+.pit38-split-card .stat-value { font-size: clamp(22px, 2vw, 28px); }
+.pit38-split-left {
+  border-top: 3px solid #e11d48 !important;
+  background: linear-gradient(160deg, #fff5f6 0%, #ffffff 72%) !important;
+}
+.pit38-split-right {
+  border-top: 3px solid #7c3aed !important;
+  background: linear-gradient(160deg, #f7f5ff 0%, #ffffff 72%) !important;
 }
 .pit38-disclaimer {
-  color: #64748b;
-  font-size: 12px;
+  color: #94a3b8;
+  font-size: 11.5px;
   line-height: 1.5;
-  text-align: left;
+  text-align: center;
   margin: 16px 0 0;
 }
+@media (max-width: 680px) {
+  .pit38-split-grid { grid-template-columns: 1fr; }
+  .pit38-hairline { display: none; }
+  .pit38-split-grid { margin-top: 14px; }
+}
+.theme-toggle-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  color: #334155;
+  border-radius: 10px;
+  font-size: 14px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+.theme-toggle-btn:hover {
+  background: #f1f5f9;
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+"""
+
+_DARK_CSS = """
+html[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --card: #111827;
+  --card-hover: #1e293b;
+  --card-inner: #162033;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --pos: #34d399;
+  --pos-bg: rgba(16, 185, 129, 0.16);
+  --neg: #fb7185;
+  --neg-bg: rgba(244, 63, 94, 0.16);
+  --accent: #818cf8;
+  --accent-light: #a5b4fc;
+}
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(ellipse 68% 42% at 6% -6%, rgba(99, 102, 241, 0.16) 0%, transparent 56%),
+    radial-gradient(ellipse 62% 38% at 94% -4%, rgba(16, 185, 129, 0.12) 0%, transparent 54%),
+    radial-gradient(ellipse 52% 32% at 52% 0%, rgba(219, 39, 119, 0.09) 0%, transparent 52%),
+    #0b1120;
+  background-repeat: no-repeat;
+  color: #f1f5f9;
+}
+html[data-theme="dark"] .hero-meta b { color: #e2e8f0; }
+html[data-theme="dark"] .meta-sep { color: rgba(148, 163, 184, 0.35); }
+html[data-theme="dark"] .currency-switcher,
+html[data-theme="dark"] .about-trigger,
+html[data-theme="dark"] .theme-toggle-btn,
+html[data-theme="dark"] .view-mode-btn,
+html[data-theme="dark"] .hub-home-btn,
+html[data-theme="dark"] .nav-clouds {
+  background: #111827;
+  border-color: rgba(148, 163, 184, 0.18);
+  color: #e2e8f0;
+  box-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.55);
+}
+html[data-theme="dark"] .currency-btn { color: #94a3b8; }
+html[data-theme="dark"] .currency-btn:hover { color: #f8fafc; background: #1e293b; }
+html[data-theme="dark"] .currency-btn.active { color: #ffffff; }
+html[data-theme="dark"] .about-trigger:hover,
+html[data-theme="dark"] .theme-toggle-btn:hover,
+html[data-theme="dark"] .view-mode-btn:hover,
+html[data-theme="dark"] .view-mode-btn.active,
+html[data-theme="dark"] .hub-home-btn:hover {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: rgba(129, 140, 248, 0.5);
+}
+html[data-theme="dark"] .live-trigger { background: #111827; color: #e2e8f0; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .live-trigger.is-on { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.36); }
+html[data-theme="dark"] .live-trigger.is-off { background: rgba(244, 63, 94, 0.14); color: #fda4af; border-color: rgba(244, 63, 94, 0.36); }
+
+/* Dark Mode 8-Tile Hub & Minimized Dock */
+html[data-theme="dark"] .nav-cloud[data-target="overview"]   { --t-accent: #818cf8; --t-bg: rgba(99, 102, 241, 0.14); --t-border: rgba(129, 140, 248, 0.34); --t-ink: #c7d2fe; --t-glow: rgba(99, 102, 241, 0.28); }
+html[data-theme="dark"] .nav-cloud[data-target="deposits"]   { --t-accent: #34d399; --t-bg: rgba(16, 185, 129, 0.13); --t-border: rgba(52, 211, 153, 0.32); --t-ink: #a7f3d0; --t-glow: rgba(16, 185, 129, 0.24); }
+html[data-theme="dark"] .nav-cloud[data-target="benchmarks"] { --t-accent: #38bdf8; --t-bg: rgba(14, 165, 233, 0.13); --t-border: rgba(56, 189, 248, 0.32); --t-ink: #bae6fd; --t-glow: rgba(14, 165, 233, 0.24); }
+html[data-theme="dark"] .nav-cloud[data-target="holdings"]   { --t-accent: #fbbf24; --t-bg: rgba(245, 158, 11, 0.13); --t-border: rgba(251, 191, 36, 0.32); --t-ink: #fde68a; --t-glow: rgba(245, 158, 11, 0.22); }
+html[data-theme="dark"] .nav-cloud[data-target="pit38"]      { --t-accent: #fb7185; --t-bg: rgba(244, 63, 94, 0.13); --t-border: rgba(251, 113, 133, 0.32); --t-ink: #fecdd3; --t-glow: rgba(244, 63, 94, 0.24); }
+html[data-theme="dark"] .nav-cloud[data-target="analysis"]   { --t-accent: #22d3ee; --t-bg: rgba(6, 182, 212, 0.14); --t-border: rgba(34, 211, 238, 0.34); --t-ink: #a5f3fc; --t-glow: rgba(6, 182, 212, 0.26); }
+html[data-theme="dark"] .nav-cloud[data-target="dcf"]        { --t-accent: #22d3ee; --t-bg: rgba(6, 182, 212, 0.13); --t-border: rgba(34, 211, 238, 0.32); --t-ink: #a5f3fc; --t-glow: rgba(6, 182, 212, 0.24); }
+html[data-theme="dark"] .nav-cloud[data-target="qual"]       { --t-accent: #f472b6; --t-bg: rgba(236, 72, 153, 0.13); --t-border: rgba(244, 114, 182, 0.32); --t-ink: #fbcfe8; --t-glow: rgba(236, 72, 153, 0.24); }
+html[data-theme="dark"] .nav-cloud[data-target="ai"]         { --t-accent: #c084fc; --t-bg: rgba(139, 92, 246, 0.16); --t-border: rgba(167, 139, 250, 0.36); --t-ink: #e9d5ff; --t-glow: rgba(139, 92, 246, 0.34); }
+html[data-theme="dark"] .nav-cloud { color: #cbd5e1; }
+html[data-theme="dark"] body.hub-mode .nav-cloud {
+  background: linear-gradient(155deg, #131c31 0%, #111827 58%, var(--t-bg) 100%);
+  border-color: var(--t-border);
+  box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] body.hub-mode .nav-cloud .cloud-title { color: #f8fafc; }
+html[data-theme="dark"] body.hub-mode .nav-cloud .tile-footer { border-top-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] body.hub-mode .nav-cloud .tile-stat { color: var(--t-ink); }
+html[data-theme="dark"] body.hub-mode .nav-cloud[data-target="ai"] {
+  background: linear-gradient(145deg, #4338ca 0%, #6d28d9 56%, #be185d 100%);
+  border-color: rgba(196, 181, 253, 0.35);
+}
+html[data-theme="dark"] .nav-pill-tag { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; }
+html[data-theme="dark"] .nav-pill-tag.is-analysis { background: linear-gradient(135deg, rgba(236, 72, 153, 0.26), rgba(6, 182, 212, 0.26)); color: #a5f3fc; }
+html[data-theme="dark"] .nav-pill-tag.is-dcf { background: rgba(6, 182, 212, 0.22); color: #67e8f9; }
+html[data-theme="dark"] .nav-pill-tag.is-qual { background: rgba(236, 72, 153, 0.22); color: #f9a8d4; }
+html[data-theme="dark"] .nav-hover-preview {
+  background: radial-gradient(circle at 30% 25%, #1e293b 0%, #0f172a 100%);
+  box-shadow: 0 16px 32px -10px rgba(0, 0, 0, 0.72), 0 0 0 2px rgba(15, 23, 42, 0.9);
+}
+html[data-theme="dark"] .nhp-hint { color: #cbd5e1; }
+
+/* Dark Mode Panels, Cards, Drawers, Charts, Tables */
+html[data-theme="dark"] .panel-block {
+  background: #111827;
+  border-color: rgba(148, 163, 184, 0.14);
+  box-shadow: 0 12px 30px -18px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .panel-block h2,
+html[data-theme="dark"] h2,
+html[data-theme="dark"] h3,
+html[data-theme="dark"] .chart-heading h3,
+html[data-theme="dark"] .stat-value { color: #f8fafc; }
+html[data-theme="dark"] .stat {
+  background: #162033;
+  border-color: rgba(148, 163, 184, 0.14);
+  box-shadow: none;
+}
+html[data-theme="dark"] .stat-label { color: #94a3b8; }
+html[data-theme="dark"] .stat-sub { color: #94a3b8; }
+html[data-theme="dark"] .stat-pos .stat-value { color: #34d399; }
+html[data-theme="dark"] .stat-neg .stat-value { color: #fb7185; }
+html[data-theme="dark"] .stat.kpi-hero {
+  background: #162033;
+  border-color: rgba(148, 163, 184, 0.18);
+  box-shadow: 0 12px 26px -18px rgba(0, 0, 0, 0.65);
+}
+html[data-theme="dark"] .stat.kpi-hero.kpi-nav { background: linear-gradient(155deg, rgba(16, 185, 129, 0.14) 0%, #162033 62%, rgba(99, 102, 241, 0.14) 100%); border-color: rgba(52, 211, 153, 0.3); }
+html[data-theme="dark"] .stat.kpi-hero.stat-pos { background: linear-gradient(155deg, rgba(16, 185, 129, 0.14) 0%, #162033 68%); border-color: rgba(52, 211, 153, 0.28); }
+html[data-theme="dark"] .stat.kpi-hero.stat-neg { background: linear-gradient(155deg, rgba(244, 63, 94, 0.14) 0%, #162033 68%); border-color: rgba(251, 113, 133, 0.28); }
+html[data-theme="dark"] .stat.kpi-hero .stat-label { color: #cbd5e1; }
+html[data-theme="dark"] .stat.kpi-secondary { background: #131c2e; border-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .stat.stat-featured { background: linear-gradient(150deg, rgba(16, 185, 129, 0.15) 0%, #162033 70%); border-color: rgba(52, 211, 153, 0.32); }
+html[data-theme="dark"] .details-drawer { background: #131c2e; border-color: rgba(129, 140, 248, 0.24); }
+html[data-theme="dark"] .details-drawer[open] { background: #162033; border-color: rgba(129, 140, 248, 0.4); }
+html[data-theme="dark"] .details-drawer-summary { color: #e2e8f0; }
+html[data-theme="dark"] .details-drawer-summary:hover { color: #ffffff; }
+html[data-theme="dark"] .details-drawer-body .stat { background: #0f172a; }
+html[data-theme="dark"] .drawer-count { color: #c7d2fe; background: rgba(99, 102, 241, 0.2); border-color: rgba(129, 140, 248, 0.34); }
+html[data-theme="dark"] .chart { background: #0f172a; border-color: rgba(148, 163, 184, 0.15); box-shadow: none; }
+html[data-theme="dark"] .chart-header { border-bottom-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .chart-ranges { background: #1e293b; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .chart-controls button { color: #cbd5e1; }
+html[data-theme="dark"] .chart-controls button:hover { background: #334155; color: #f8fafc; }
+html[data-theme="dark"] .chart-controls button.active { background: #4f46e5; color: #ffffff; }
+html[data-theme="dark"] .chart-actions button { background: #1e293b; border-color: rgba(148, 163, 184, 0.22); color: #e2e8f0; }
+html[data-theme="dark"] .chart-hover-card { background: #0f172a; border-color: rgba(148, 163, 184, 0.25); color: #f1f5f9; box-shadow: 0 18px 36px -8px rgba(0, 0, 0, 0.72); }
+html[data-theme="dark"] .chc-header { border-bottom-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .chc-date,
+html[data-theme="dark"] .chc-val { color: #f8fafc; }
+html[data-theme="dark"] .chc-name { color: #cbd5e1; }
+html[data-theme="dark"] .chc-row.is-portfolio { background: rgba(16, 185, 129, 0.16); }
+html[data-theme="dark"] .chc-row.is-portfolio .chc-name { color: #6ee7b7; }
+html[data-theme="dark"] .chc-val.is-pos { color: #34d399; }
+html[data-theme="dark"] .chc-val.is-neg { color: #fb7185; }
+
+html[data-theme="dark"] .interactive-toolbar { background: #131c2e; border-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .toolbar-label { color: #94a3b8; }
+html[data-theme="dark"] .filter-btn { background: #1e293b; border-color: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+html[data-theme="dark"] .filter-btn:hover { background: #334155; color: #f8fafc; }
+html[data-theme="dark"] .filter-btn.active { color: #ffffff; }
+html[data-theme="dark"] .search-input,
+html[data-theme="dark"] .preset-select { background: #0f172a; border-color: rgba(148, 163, 184, 0.24); color: #f1f5f9; }
+html[data-theme="dark"] .dep-scope-banner { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.3); color: #a7f3d0; }
+
+html[data-theme="dark"] .table-wrap { background: #0f172a; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] table.data th { background: #162033; color: #94a3b8; border-bottom-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] table.data th:hover { color: #f8fafc; }
+html[data-theme="dark"] table.data td { color: #e2e8f0; border-bottom-color: rgba(148, 163, 184, 0.08); }
+html[data-theme="dark"] table.data tbody tr:hover { background: #1e293b; }
+html[data-theme="dark"] tr.clickable-row.is-selected { background: rgba(99, 102, 241, 0.22) !important; }
+html[data-theme="dark"] table.data td.val-pos { color: #34d399; }
+html[data-theme="dark"] table.data td.val-neg { color: #fb7185; }
+html[data-theme="dark"] .table-collapse-bar { background: #162033; border-top-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .table-expand-btn { background: #1e293b; border-color: rgba(148, 163, 184, 0.24); color: #e2e8f0; }
+html[data-theme="dark"] .table-expand-btn:hover { background: #334155; color: #ffffff; }
+html[data-theme="dark"] .status-pill.is-open { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .status-pill.is-partial { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(251, 191, 36, 0.36); }
+html[data-theme="dark"] .status-pill.is-closed { background: #1e293b; color: #94a3b8; border-color: rgba(148, 163, 184, 0.24); }
+
+/* Dark Mode Popovers, Indicator Guide & MathJax */
+html[data-theme="dark"] .metric-info-btn { background: rgba(99, 102, 241, 0.2); border-color: rgba(129, 140, 248, 0.4); color: #c7d2fe; }
+html[data-theme="dark"] .metric-popover { background: #111827; border-color: rgba(148, 163, 184, 0.22); color: #e2e8f0; box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.72); }
+html[data-theme="dark"] .metric-popover-title,
+html[data-theme="dark"] .guide-article h2,
+html[data-theme="dark"] .guide-article h3,
+html[data-theme="dark"] .guide-step b,
+html[data-theme="dark"] .guide-step em { color: #f8fafc; }
+html[data-theme="dark"] .metric-popover-summary,
+html[data-theme="dark"] .metric-popover-section p,
+html[data-theme="dark"] .guide-article section p,
+html[data-theme="dark"] .metric-range-meaning { color: #cbd5e1; }
+html[data-theme="dark"] .metric-popover-close { background: #1e293b; color: #cbd5e1; }
+html[data-theme="dark"] .metric-popover-current,
+html[data-theme="dark"] .guide-current { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.34); }
+html[data-theme="dark"] .metric-popover-current strong,
+html[data-theme="dark"] .guide-current strong { color: #6ee7b7; }
+html[data-theme="dark"] .metric-popover-example-box { background: #162033; }
+html[data-theme="dark"] .indicator-guide { background: #0b1120; color: #f1f5f9; }
+html[data-theme="dark"] .guide-topbar { background: #111827; border-bottom-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .guide-back,
+html[data-theme="dark"] .guide-nav-btn,
+html[data-theme="dark"] .guide-jump-label select { background: #1e293b; color: #f1f5f9; border-color: rgba(148, 163, 184, 0.24); }
+html[data-theme="dark"] .guide-formula { background: #111827; border-color: rgba(129, 140, 248, 0.3); }
+html[data-theme="dark"] .guide-formula mjx-container,
+html[data-theme="dark"] .guide-formula svg { color: #f1f5f9 !important; }
+html[data-theme="dark"] .guide-step,
+html[data-theme="dark"] .metric-range-item { background: #162033; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .guide-step.is-result,
+html[data-theme="dark"] .metric-range-item.is-active { background: rgba(16, 185, 129, 0.15); border-color: rgba(52, 211, 153, 0.42); }
+html[data-theme="dark"] .metric-range-pos .metric-range-band { color: #34d399; }
+html[data-theme="dark"] .metric-range-neutral .metric-range-band { color: #fbbf24; }
+html[data-theme="dark"] .metric-range-neg .metric-range-band { color: #fb7185; }
+html[data-theme="dark"] .metric-range-you { background: rgba(16, 185, 129, 0.24); color: #6ee7b7; }
+
+/* Dark Mode Holdings, Radar & PIT-38 */
+html[data-theme="dark"] .holdings-structure-panel { background: #111827; border-color: rgba(129, 140, 248, 0.22); }
+html[data-theme="dark"] .holdings-kpi-indigo { background: linear-gradient(155deg, rgba(99, 102, 241, 0.16) 0%, #162033 70%); }
+html[data-theme="dark"] .holdings-kpi-emerald { background: linear-gradient(155deg, rgba(16, 185, 129, 0.16) 0%, #162033 70%); }
+html[data-theme="dark"] .alloc-card { background: #162033; border-color: rgba(148, 163, 184, 0.15); }
+html[data-theme="dark"] .alloc-card-head { border-bottom-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .alloc-card-head h3,
+html[data-theme="dark"] .alloc-sym,
+html[data-theme="dark"] .alloc-amount,
+html[data-theme="dark"] .radar-sym-main,
+html[data-theme="dark"] .radar-news-title,
+html[data-theme="dark"] .radar-news-headline { color: #f8fafc; }
+html[data-theme="dark"] .alloc-group-name,
+html[data-theme="dark"] .radar-action-text,
+html[data-theme="dark"] .radar-rev-trend { color: #cbd5e1; }
+html[data-theme="dark"] .alloc-card-tag,
+html[data-theme="dark"] .alloc-pct,
+html[data-theme="dark"] .radar-news-sym { background: rgba(99, 102, 241, 0.22); color: #c7d2fe; }
+html[data-theme="dark"] .alloc-bar-track,
+html[data-theme="dark"] .radar-range-bar { background: #1e293b; }
+html[data-theme="dark"] .ai-radar-panel { background: #111827; border-color: rgba(56, 189, 248, 0.22); }
+html[data-theme="dark"] .radar-news-item { background: #162033; border-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .radar-range-cur { background: #f8fafc; border-color: #0f172a; }
+html[data-theme="dark"] .radar-src-pill { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.34); }
+html[data-theme="dark"] .radar-src-pill.is-fh { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.34); }
+html[data-theme="dark"] .radar-src-pill.is-demo { background: rgba(139, 92, 246, 0.2); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.36); }
+html[data-theme="dark"] .radar-upside-pill.is-pos,
+html[data-theme="dark"] .radar-cons-buy,
+html[data-theme="dark"] .radar-rev-up { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+html[data-theme="dark"] .radar-upside-pill.is-neg,
+html[data-theme="dark"] .radar-cons-sell,
+html[data-theme="dark"] .radar-rev-dn { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+html[data-theme="dark"] .radar-cons-hold { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+html[data-theme="dark"] .radar-upside-pill.is-flat,
+html[data-theme="dark"] .radar-cons-neutral { background: #1e293b; color: #cbd5e1; }
+html[data-theme="dark"] .pit38-total-card {
+  background: linear-gradient(155deg, rgba(225, 29, 72, 0.15) 0%, #162033 65%, rgba(99, 102, 241, 0.14) 100%) !important;
+  border-color: rgba(251, 113, 133, 0.32) !important;
+  box-shadow: 0 14px 32px -20px rgba(0, 0, 0, 0.7) !important;
+}
+html[data-theme="dark"] .pit38-split-left {
+  background: linear-gradient(160deg, rgba(225, 29, 72, 0.13) 0%, #162033 74%) !important;
+}
+html[data-theme="dark"] .pit38-split-right {
+  background: linear-gradient(160deg, rgba(124, 58, 237, 0.14) 0%, #162033 74%) !important;
+}
+html[data-theme="dark"] .pit38-stem { background: rgba(148, 163, 184, 0.35); }
+html[data-theme="dark"] .pit38-bar { border-color: rgba(148, 163, 184, 0.35); }
+
+/* Dark Mode DCF Workbench */
+html[data-theme="dark"] .dcf-studio-panel,
+html[data-theme="dark"] .qual-studio-panel,
+html[data-theme="dark"] .ai-chat-studio {
+  background: #111827;
+  border-color: rgba(148, 163, 184, 0.18);
+}
+html[data-theme="dark"] .dcf-topbar,
+html[data-theme="dark"] .ai-studio-header { border-bottom-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .dcf-load-btn { background: #1e293b; color: #67e8f9; border-color: rgba(34, 211, 238, 0.36); }
+html[data-theme="dark"] .dcf-hero-card,
+html[data-theme="dark"] .dcf-card,
+html[data-theme="dark"] .dcf-viz-card,
+html[data-theme="dark"] .dcf-method-item,
+html[data-theme="dark"] .dcf-q-box,
+html[data-theme="dark"] .dcf-bridge-step {
+  background: #162033;
+  border-color: rgba(148, 163, 184, 0.16);
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .dcf-hero-val,
+html[data-theme="dark"] .dcf-card-head h3,
+html[data-theme="dark"] .dcf-viz-head h3,
+html[data-theme="dark"] .dcf-q-val,
+html[data-theme="dark"] .dcf-bridge-v,
+html[data-theme="dark"] .dcf-method-item strong,
+html[data-theme="dark"] .dcf-formula-strip strong { color: #f8fafc; }
+html[data-theme="dark"] .dcf-hero-val.is-pos { color: #34d399; }
+html[data-theme="dark"] .dcf-hero-val.is-neg { color: #fb7185; }
+html[data-theme="dark"] .dcf-hero-lbl,
+html[data-theme="dark"] .dcf-hero-sub,
+html[data-theme="dark"] .dcf-field label,
+html[data-theme="dark"] .dcf-q-lbl,
+html[data-theme="dark"] .dcf-bridge-k { color: #94a3b8; }
+html[data-theme="dark"] .dcf-subbox-title { color: #a5b4fc; }
+html[data-theme="dark"] .dcf-check-label,
+html[data-theme="dark"] .dcf-status-bar { color: #cbd5e1; }
+html[data-theme="dark"] .dcf-status-bar strong { color: #f8fafc; }
+html[data-theme="dark"] .dcf-field input,
+html[data-theme="dark"] .dcf-field select,
+html[data-theme="dark"] .dcf-subbox,
+html[data-theme="dark"] .dcf-pill-group,
+html[data-theme="dark"] .dcf-formula-strip,
+html[data-theme="dark"] .dcf-sc-rationale {
+  background: #0f172a;
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+}
+html[data-theme="dark"] .dcf-pill-btn { color: #cbd5e1; }
+html[data-theme="dark"] .dcf-pill-btn.active { color: #ffffff; }
+html[data-theme="dark"] .dcf-card-tag,
+html[data-theme="dark"] .dcf-pill-info { background: rgba(14, 165, 233, 0.2); color: #7dd3fc; }
+html[data-theme="dark"] .dcf-pill-warn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+html[data-theme="dark"] .dcf-pill-err { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+html[data-theme="dark"] .dcf-q-box.is-med { background: rgba(99, 102, 241, 0.22); border-color: rgba(129, 140, 248, 0.45); }
+html[data-theme="dark"] .dcf-q-box.is-med .dcf-q-val { color: #c7d2fe; }
+html[data-theme="dark"] .dcf-bridge-step.is-eq { background: rgba(16, 185, 129, 0.16); border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .dcf-bridge-step.is-eq .dcf-bridge-v { color: #6ee7b7; }
+html[data-theme="dark"] .dcf-sens-table th { background: #1e293b; color: #cbd5e1; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .dcf-sens-table td { border-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .dcf-sens-cell.is-strong-pos { background: rgba(16, 185, 129, 0.28); color: #a7f3d0; }
+html[data-theme="dark"] .dcf-sens-cell.is-pos { background: rgba(16, 185, 129, 0.15); color: #6ee7b7; }
+html[data-theme="dark"] .dcf-sens-cell.is-flat { background: #1e293b; color: #cbd5e1; }
+html[data-theme="dark"] .dcf-sens-cell.is-neg { background: rgba(244, 63, 94, 0.15); color: #fda4af; }
+html[data-theme="dark"] .dcf-sens-cell.is-strong-neg { background: rgba(244, 63, 94, 0.28); color: #fecdd3; }
+html[data-theme="dark"] .dcf-sc-card.is-bear { background: rgba(244, 63, 94, 0.12); border-color: rgba(251, 113, 133, 0.3); }
+html[data-theme="dark"] .dcf-sc-card.is-base { background: rgba(99, 102, 241, 0.14); border-color: rgba(129, 140, 248, 0.32); }
+html[data-theme="dark"] .dcf-sc-card.is-bull { background: rgba(16, 185, 129, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+html[data-theme="dark"] .dcf-sc-nums,
+html[data-theme="dark"] .dcf-sc-thesis { color: #e2e8f0; }
+html[data-theme="dark"] .dcf-sc-apply { background: #1e293b; color: #f8fafc; border-color: rgba(148, 163, 184, 0.28); }
+html[data-theme="dark"] .dcf-mc-axis { stroke: #334155; }
+html[data-theme="dark"] .dcf-mc-tick { fill: #94a3b8; }
+html[data-theme="dark"] .dcf-mc-price-line { stroke: #f8fafc; }
+html[data-theme="dark"] .dcf-mc-price-lbl { fill: #f8fafc; }
+html[data-theme="dark"] .dcf-mc-p50-line { stroke: #818cf8; }
+html[data-theme="dark"] .dcf-mc-p50-lbl { fill: #a5b4fc; }
+html[data-theme="dark"] .dcf-terminal-row { background: rgba(99, 102, 241, 0.16) !important; }
+html[data-theme="dark"] .dcf-card.is-now { background: linear-gradient(180deg, rgba(99, 102, 241, 0.12) 0%, #162033 100%); border-color: rgba(129, 140, 248, 0.3); }
+html[data-theme="dark"] .dcf-card.is-forecast { background: linear-gradient(180deg, rgba(16, 185, 129, 0.11) 0%, #162033 100%); border-color: rgba(52, 211, 153, 0.3); }
+html[data-theme="dark"] .dcf-card.is-forecast .dcf-card-tag { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+html[data-theme="dark"] .dcf-field-hint { color: #67e8f9; }
+html[data-theme="dark"] .dcf-mini-pill { background: #0f172a; border-color: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+html[data-theme="dark"] .dcf-mini-pill strong { color: #f8fafc; }
+html[data-theme="dark"] .dcf-mini-pill.is-accent { background: rgba(99, 102, 241, 0.2); border-color: rgba(129, 140, 248, 0.38); color: #c7d2fe; }
+html[data-theme="dark"] .dcf-mini-pill.is-accent strong { color: #ffffff; }
+html[data-theme="dark"] .dcf-fcff-bar { background: #0f172a; border-color: rgba(52, 211, 153, 0.34); color: #6ee7b7; }
+html[data-theme="dark"] .dcf-horizon-row > span { color: #cbd5e1 !important; }
+html[data-theme="dark"] #dcf-kd-view[readonly] { background: #1e293b; color: #94a3b8; }
+
+/* Dark Mode Dual-Model DCF Football Field, Discrepancies & Model Comparison */
+html[data-theme="dark"] .dcf-ff-card { background: #162033; border-color: rgba(129, 140, 248, 0.28); }
+html[data-theme="dark"] .dcf-ff-head h3,
+html[data-theme="dark"] .dcf-ff-model-lbl { color: #f8fafc; }
+html[data-theme="dark"] .dcf-ff-legend { color: #94a3b8; }
+html[data-theme="dark"] .dcf-ff-track { background: #0f172a; border-color: rgba(148, 163, 184, 0.22); }
+html[data-theme="dark"] .dcf-ff-dot { background: #0f172a; border-color: #f8fafc; }
+html[data-theme="dark"] .dcf-ff-price-line { background: #f8fafc; }
+html[data-theme="dark"] .dcf-ff-range-txt { color: #e2e8f0; }
+
+html[data-theme="dark"] .dcf-diff-panel { background: linear-gradient(155deg, rgba(245, 158, 11, 0.14) 0%, #162033 72%, rgba(244, 63, 94, 0.12) 100%); border-color: rgba(251, 191, 36, 0.4); }
+html[data-theme="dark"] .dcf-diff-panel.is-agreed { background: linear-gradient(155deg, rgba(16, 185, 129, 0.15) 0%, #162033 80%); border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .dcf-diff-title { color: #fcd34d; }
+html[data-theme="dark"] .dcf-diff-panel.is-agreed .dcf-diff-title { color: #6ee7b7; }
+html[data-theme="dark"] .dcf-diff-card { background: #0f172a; border-color: rgba(251, 191, 36, 0.28); }
+html[data-theme="dark"] .dcf-diff-field { color: #f8fafc; }
+html[data-theme="dark"] .dcf-diff-btn { background: #1e293b; border-color: rgba(148, 163, 184, 0.26); color: #e2e8f0; }
+html[data-theme="dark"] .dcf-diff-btn.is-neon { background: rgba(14, 165, 233, 0.2); border-color: rgba(56, 189, 248, 0.42); color: #7dd3fc; }
+html[data-theme="dark"] .dcf-diff-btn.is-opus { background: rgba(168, 85, 247, 0.2); border-color: rgba(192, 132, 252, 0.42); color: #e9d5ff; }
+html[data-theme="dark"] .dcf-diff-btn.is-yahoo { background: #1e293b; border-color: rgba(148, 163, 184, 0.32); color: #cbd5e1; }
+html[data-theme="dark"] .dcf-diff-btn.active { box-shadow: 0 0 0 2px #34d399; }
+
+html[data-theme="dark"] .dcf-model-col { background: #131c2e; border-color: var(--dm-border, rgba(148, 163, 184, 0.24)); }
+html[data-theme="dark"] .dcf-model-col.is-neon { --dm-border: rgba(56, 189, 248, 0.36); --dm-head-bg: rgba(14, 165, 233, 0.2); --dm-head-fg: #7dd3fc; }
+html[data-theme="dark"] .dcf-model-col.is-opus { --dm-border: rgba(192, 132, 252, 0.36); --dm-head-bg: rgba(168, 85, 247, 0.2); --dm-head-fg: #e9d5ff; }
+html[data-theme="dark"] .dcf-model-head { border-bottom-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .dcf-model-load-btn { background: #0f172a; border-color: var(--dm-border); color: var(--dm-head-fg); }
+html[data-theme="dark"] .dcf-model-load-btn:hover { background: var(--dm-head-bg); color: #ffffff; }
+
+html[data-theme="dark"] .dcf-sc-card { background: #0f172a; border-color: var(--sc-b, rgba(148, 163, 184, 0.22)); }
+html[data-theme="dark"] .dcf-sc-card.is-bear { --sc-b: rgba(251, 113, 133, 0.36); --sc-bg: rgba(244, 63, 94, 0.22); --sc-fg: #fda4af; background: rgba(244, 63, 94, 0.08); }
+html[data-theme="dark"] .dcf-sc-card.is-neutral { --sc-b: rgba(129, 140, 248, 0.38); --sc-bg: rgba(99, 102, 241, 0.22); --sc-fg: #c7d2fe; background: rgba(99, 102, 241, 0.09); }
+html[data-theme="dark"] .dcf-sc-card.is-bull { --sc-b: rgba(52, 211, 153, 0.36); --sc-bg: rgba(16, 185, 129, 0.22); --sc-fg: #6ee7b7; background: rgba(16, 185, 129, 0.08); }
+html[data-theme="dark"] .dcf-sc-iv { color: #f8fafc; }
+html[data-theme="dark"] .dcf-sc-up.is-pos { color: #34d399; }
+html[data-theme="dark"] .dcf-sc-up.is-neg { color: #fb7185; }
+html[data-theme="dark"] .dcf-sc-apply { background: var(--sc-bg); border-color: var(--sc-b); color: var(--sc-fg); }
+html[data-theme="dark"] .dcf-sc-chip { background: #1e293b; color: #cbd5e1; }
+html[data-theme="dark"] .dcf-sc-chip.is-term { background: var(--sc-bg); color: var(--sc-fg); }
+html[data-theme="dark"] .dcf-sc-arg { color: #cbd5e1; }
+html[data-theme="dark"] .dcf-sc-arg strong { color: #f8fafc; }
+
+html[data-theme="dark"] .dcf-sens-box { background: #0f172a; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .dcf-sens-title { color: #94a3b8; }
+html[data-theme="dark"] .dcf-sens-cell.is-center { box-shadow: inset 0 0 0 2px #818cf8; }
+
+/* Dark Mode Soft Analysis */
+html[data-theme="dark"] .qual-score-card { background: linear-gradient(155deg, rgba(219, 39, 119, 0.15) 0%, #162033 65%, rgba(99, 102, 241, 0.15) 100%); border-color: rgba(244, 114, 182, 0.3); }
+html[data-theme="dark"] .qual-score-big { color: #f8fafc; }
+html[data-theme="dark"] .qual-dcf-hint { background: rgba(15, 23, 42, 0.72); border-color: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+html[data-theme="dark"] .qual-pillars-card,
+html[data-theme="dark"] .qual-radar-card,
+html[data-theme="dark"] .qual-evidence-strip,
+html[data-theme="dark"] .qual-pillar-section { background: #162033; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .qual-pillar-bar-head,
+html[data-theme="dark"] .qual-pillar-head h3,
+html[data-theme="dark"] .qual-crit-q,
+html[data-theme="dark"] .qual-ev-chip strong { color: #f8fafc; }
+html[data-theme="dark"] .qual-pillar-bar-head span:last-child,
+html[data-theme="dark"] .qual-crit-meta { color: #94a3b8; }
+html[data-theme="dark"] .qual-bar-track,
+html[data-theme="dark"] .qual-score-btns { background: #0f172a; }
+html[data-theme="dark"] .qual-crit-row,
+html[data-theme="dark"] .qual-ev-chip,
+html[data-theme="dark"] .qual-notes-textarea { background: #0f172a; border-color: rgba(148, 163, 184, 0.18); color: #e2e8f0; }
+html[data-theme="dark"] .qual-ev-chip.is-pos { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.34); }
+html[data-theme="dark"] .qual-ev-chip.is-neg { background: rgba(244, 63, 94, 0.18); color: #fda4af; border-color: rgba(251, 113, 133, 0.34); }
+html[data-theme="dark"] .qual-summary-box { background: #162033; border-color: rgba(129, 140, 248, 0.32); color: #e2e8f0; }
+html[data-theme="dark"] .qual-source-link { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.32); }
+html[data-theme="dark"] .qual-pillar-section.is-company { --qp-border: rgba(129, 140, 248, 0.32); --qp-bg: rgba(99, 102, 241, 0.22); --qp-fg: #c7d2fe; }
+html[data-theme="dark"] .qual-pillar-section.is-product { --qp-border: rgba(52, 211, 153, 0.32); --qp-bg: rgba(16, 185, 129, 0.2); --qp-fg: #6ee7b7; }
+html[data-theme="dark"] .qual-pillar-section.is-environment { --qp-border: rgba(244, 114, 182, 0.32); --qp-bg: rgba(236, 72, 153, 0.2); --qp-fg: #f9a8d4; }
+html[data-theme="dark"] .qual-sbtn { color: #94a3b8; }
+html[data-theme="dark"] .qual-sbtn:hover { background: #1e293b; color: #f8fafc; }
+html[data-theme="dark"] .qual-web-toggle,
+html[data-theme="dark"] .qual-save-btn { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .qual-radar-grid { stroke: #334155; }
+html[data-theme="dark"] .qual-radar-label { fill: #e2e8f0; }
+
+/* Dark Mode Company Picker, Centered Banners & Dual-Model Disagreement Review */
+html[data-theme="dark"] .co-picker-bar { background: #131c2e; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .co-chip { background: #0f172a; border-color: rgba(148, 163, 184, 0.22); color: #e2e8f0; }
+html[data-theme="dark"] .co-chip:hover { background: #1e293b; border-color: rgba(129, 140, 248, 0.5); color: #ffffff; }
+html[data-theme="dark"] .co-chip.active { background: linear-gradient(135deg, #4338ca, #6d28d9); border-color: transparent; color: #ffffff; box-shadow: 0 8px 18px -10px rgba(99, 102, 241, 0.7); }
+html[data-theme="dark"] .co-chip-name { color: inherit; }
+html[data-theme="dark"] .co-chip-sym { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+html[data-theme="dark"] .co-chip.active .co-chip-sym { background: rgba(255, 255, 255, 0.18); color: #ffffff; }
+html[data-theme="dark"] .co-add-input { background: #0f172a; border-color: rgba(148, 163, 184, 0.24); color: #f8fafc; }
+html[data-theme="dark"] .co-add-btn { background: #1e293b; border-color: rgba(129, 140, 248, 0.42); color: #c7d2fe; }
+html[data-theme="dark"] .co-add-btn:hover { background: #312e81; color: #ffffff; }
+html[data-theme="dark"] .co-active-banner {
+  background: linear-gradient(145deg, rgba(6, 182, 212, 0.13) 0%, #162033 50%, rgba(129, 140, 248, 0.15) 100%);
+  border-color: rgba(129, 140, 248, 0.3);
+}
+html[data-theme="dark"] .co-active-banner.is-qual {
+  background: linear-gradient(145deg, rgba(236, 72, 153, 0.14) 0%, #162033 52%, rgba(139, 92, 246, 0.14) 100%);
+  border-color: rgba(244, 114, 182, 0.3);
+}
+html[data-theme="dark"] .co-active-name { color: #f8fafc; }
+html[data-theme="dark"] .co-active-ticker { background: rgba(99, 102, 241, 0.24); color: #c7d2fe; border-color: rgba(129, 140, 248, 0.36); }
+html[data-theme="dark"] .co-active-meta { color: #94a3b8; }
+html[data-theme="dark"] .qual-pillar-footer { background: #0f172a; border-top-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .qual-pillar-footer-lbl { color: #cbd5e1; }
+html[data-theme="dark"] .qual-pillar-footer-val { color: var(--qp-fg, #f8fafc); }
+html[data-theme="dark"] .qual-model-chip.is-neon { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.36); }
+html[data-theme="dark"] .qual-model-chip.is-opus { background: rgba(217, 70, 239, 0.18); color: #f0abfc; border-color: rgba(232, 121, 249, 0.36); }
+html[data-theme="dark"] .qual-crit-row.is-disagreed { background: rgba(245, 158, 11, 0.12); border-color: rgba(251, 191, 36, 0.42); }
+html[data-theme="dark"] .qual-diff-mini { background: rgba(245, 158, 11, 0.22); color: #fde68a; border-color: rgba(251, 191, 36, 0.42); }
+html[data-theme="dark"] .qual-disagree-panel { background: rgba(245, 158, 11, 0.1); border-color: rgba(251, 191, 36, 0.36); }
+html[data-theme="dark"] .qual-disagree-panel.is-agreed { background: rgba(16, 185, 129, 0.12); border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .qual-disagree-title { color: #fde68a; }
+html[data-theme="dark"] .qual-disagree-panel.is-agreed .qual-disagree-title { color: #6ee7b7; }
+html[data-theme="dark"] .qual-disagree-sub { color: #cbd5e1; }
+html[data-theme="dark"] .qual-disagree-badge { background: rgba(245, 158, 11, 0.24); color: #fde68a; }
+html[data-theme="dark"] .qual-disagree-card { background: #0f172a; border-color: rgba(251, 191, 36, 0.28); }
+html[data-theme="dark"] .qual-disagree-q { color: #f8fafc; }
+html[data-theme="dark"] .qual-disagree-models,
+html[data-theme="dark"] .qual-disagree-reason { color: #cbd5e1; }
+html[data-theme="dark"] .qual-disagree-foot { border-top-color: rgba(148, 163, 184, 0.14); color: #94a3b8; }
+html[data-theme="dark"] .qual-view-tabs { background: #0f172a; border-color: rgba(148, 163, 184, 0.2); }
+html[data-theme="dark"] .qual-view-tab { color: #94a3b8; }
+html[data-theme="dark"] .qual-view-tab:hover { color: #f8fafc; background: rgba(30, 41, 59, 0.8); }
+html[data-theme="dark"] .qual-view-tab.active { background: #1e293b; color: #f8fafc; box-shadow: none; }
+html[data-theme="dark"] .qual-tab-count { background: rgba(236, 72, 153, 0.22); color: #f9a8d4; }
+html[data-theme="dark"] .qual-date-pill { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .qual-archive-section-head h3,
+html[data-theme="dark"] .qual-archive-name,
+html[data-theme="dark"] .qual-archive-big { color: #f8fafc; }
+html[data-theme="dark"] .qual-archive-card { background: #162033; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .qual-archive-card:hover { border-color: rgba(167, 139, 250, 0.45); }
+html[data-theme="dark"] .qual-archive-pillars,
+html[data-theme="dark"] .qual-archive-sum { color: #cbd5e1; }
+html[data-theme="dark"] .qual-archive-foot { border-top-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .qual-archive-del-btn { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(251, 113, 133, 0.34); }
+html[data-theme="dark"] .qual-archive-del-btn:hover { background: rgba(244, 63, 94, 0.26); }
+html[data-theme="dark"] .qual-archive-empty { background: #131c2e; border-color: rgba(148, 163, 184, 0.22); color: #94a3b8; }
+
+/* Dark Mode Unified Company Analysis ('Analiza spółek') Hub */
+html[data-theme="dark"] .ca-shell-panel {
+  background:
+    radial-gradient(ellipse 55% 40% at 0% 0%, rgba(236, 72, 153, 0.1) 0%, transparent 56%),
+    radial-gradient(ellipse 55% 40% at 100% 0%, rgba(6, 182, 212, 0.11) 0%, transparent 56%),
+    #111827;
+  border-color: rgba(129, 140, 248, 0.28);
+}
+html[data-theme="dark"] .ca-topbar { border-bottom-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .ca-search-input { background: #0f172a; border-color: rgba(129, 140, 248, 0.32); color: #f8fafc; }
+html[data-theme="dark"] .ca-search-input:focus { background: #0f172a; border-color: #818cf8; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22); }
+html[data-theme="dark"] .ca-search-icon { color: #94a3b8; }
+html[data-theme="dark"] .ca-search-dropdown { background: #162033; border-color: rgba(129, 140, 248, 0.34); box-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.72); }
+html[data-theme="dark"] .ca-search-item:hover,
+html[data-theme="dark"] .ca-search-item.is-hi { background: rgba(99, 102, 241, 0.22); }
+html[data-theme="dark"] .ca-search-item-name { color: #f8fafc; }
+html[data-theme="dark"] .ca-search-item-sub,
+html[data-theme="dark"] .ca-search-empty { color: #94a3b8; }
+html[data-theme="dark"] .ca-exch-pill { background: #0f172a; color: #cbd5e1; }
+html[data-theme="dark"] .ca-monitor-btn { background: #0f172a; border-color: rgba(129, 140, 248, 0.32); color: #c7d2fe; }
+html[data-theme="dark"] .ca-monitor-btn:hover { background: #1e293b; border-color: #818cf8; color: #ffffff; }
+html[data-theme="dark"] .ca-monitor-count { background: rgba(99, 102, 241, 0.26); color: #c7d2fe; }
+html[data-theme="dark"] .co-mini-badge.is-qual { background: rgba(236, 72, 153, 0.24); color: #f9a8d4; }
+html[data-theme="dark"] .co-mini-badge.is-dcf { background: rgba(6, 182, 212, 0.24); color: #67e8f9; }
+html[data-theme="dark"] .co-chip.active .co-mini-badge.is-qual,
+html[data-theme="dark"] .co-chip.active .co-mini-badge.is-dcf { background: rgba(255, 255, 255, 0.22); color: #ffffff; border-color: transparent; }
+html[data-theme="dark"] .ca-refresh-mini { background: #0f172a; border-color: rgba(148, 163, 184, 0.24); color: #cbd5e1; }
+html[data-theme="dark"] .ca-refresh-mini:hover { border-color: #818cf8; color: #ffffff; }
+html[data-theme="dark"] .ca-split-tile {
+  background: linear-gradient(155deg, #162033 0%, #111827 56%, var(--ca-dark-bg) 100%);
+  border-color: var(--ca-dark-border);
+  box-shadow: 0 14px 32px -20px rgba(0, 0, 0, 0.72);
+}
+html[data-theme="dark"] .ca-split-tile.is-qual {
+  --ca-accent: #f472b6;
+  --ca-dark-bg: rgba(236, 72, 153, 0.16);
+  --ca-dark-border: rgba(244, 114, 182, 0.36);
+  --ca-bg: rgba(236, 72, 153, 0.18);
+  --ca-border: rgba(244, 114, 182, 0.36);
+  --ca-ink: #fbcfe8;
+}
+html[data-theme="dark"] .ca-split-tile.is-dcf {
+  --ca-accent: #22d3ee;
+  --ca-dark-bg: rgba(6, 182, 212, 0.16);
+  --ca-dark-border: rgba(34, 211, 238, 0.36);
+  --ca-bg: rgba(6, 182, 212, 0.18);
+  --ca-border: rgba(34, 211, 238, 0.36);
+  --ca-ink: #a5f3fc;
+}
+html[data-theme="dark"] .ca-tile-title { color: #f8fafc; }
+html[data-theme="dark"] .ca-tile-desc,
+html[data-theme="dark"] .ca-tile-date { color: #94a3b8; }
+html[data-theme="dark"] .ca-tile-foot { border-top-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .ca-monitor-head h3,
+html[data-theme="dark"] .ca-mon-name,
+html[data-theme="dark"] .ca-mon-box-val { color: #f8fafc; }
+html[data-theme="dark"] .ca-mon-card { background: #162033; border-color: rgba(148, 163, 184, 0.2); }
+html[data-theme="dark"] .ca-mon-box { background: #0f172a; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .ca-mon-box.is-qual { background: rgba(236, 72, 153, 0.08); border-color: rgba(244, 114, 182, 0.28); }
+html[data-theme="dark"] .ca-mon-box.is-dcf { background: rgba(6, 182, 212, 0.08); border-color: rgba(34, 211, 238, 0.28); }
+html[data-theme="dark"] .ca-mon-box-lbl { color: #94a3b8; }
+html[data-theme="dark"] .ca-mon-box-meta { color: #cbd5e1; }
+html[data-theme="dark"] .ca-mon-foot { border-top-color: rgba(148, 163, 184, 0.14); }
+html[data-theme="dark"] .ca-mon-btn.is-del { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(251, 113, 133, 0.34); }
+
+/* Dark Mode Portfolio AI Insights Chat Studio */
+html[data-theme="dark"] .ai-ctrl-frame { background: #162033 !important; border-color: rgba(148, 163, 184, 0.24) !important; box-shadow: none; }
+html[data-theme="dark"] .ai-ctrl-frame.is-engine .ai-ctrl-tag { color: #6ee7b7; }
+html[data-theme="dark"] .ai-ctrl-frame.is-model .ai-ctrl-tag { color: #a5b4fc; }
+html[data-theme="dark"] .ai-ctrl-frame.is-lang .ai-ctrl-tag { color: #7dd3fc; }
+html[data-theme="dark"] .ai-ctrl-select { background: #0f172a; color: #f1f5f9; border-color: rgba(148, 163, 184, 0.24); }
+html[data-theme="dark"] .ai-ctrl-btn.is-new { background: rgba(16, 185, 129, 0.16); border-color: rgba(52, 211, 153, 0.36); color: #6ee7b7; }
+html[data-theme="dark"] .ai-ctrl-btn.is-keys { background: rgba(245, 158, 11, 0.16); border-color: rgba(251, 191, 36, 0.36); color: #fcd34d; }
+html[data-theme="dark"] .ai-settings-drawer { background: #162033; border-color: rgba(167, 139, 250, 0.3); }
+html[data-theme="dark"] .ai-settings-head strong,
+html[data-theme="dark"] .ai-key-label-row { color: #f8fafc; }
+html[data-theme="dark"] .ai-settings-head p { color: #cbd5e1; }
+html[data-theme="dark"] .ai-starter-card {
+  background: #162033 !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+}
+html[data-theme="dark"] .ai-starter-card:hover:not(:disabled) { border-color: var(--st-accent, #818cf8) !important; background: #1e293b !important; }
+html[data-theme="dark"] .ai-starter-title { color: #e2e8f0 !important; }
+html[data-theme="dark"] .ai-starter-dot { box-shadow: none; }
+html[data-theme="dark"] .ai-chat-thread { background: #0f172a; border-color: rgba(148, 163, 184, 0.16); }
+html[data-theme="dark"] .ai-chat-empty { color: #94a3b8; }
+html[data-theme="dark"] .ai-chat-empty strong { color: #f8fafc; }
+html[data-theme="dark"] .ai-chat-msg.is-assistant { background: #162033; border-color: rgba(129, 140, 248, 0.3); color: #e2e8f0; }
+html[data-theme="dark"] .ai-chat-msg.is-assistant strong { color: #f8fafc; }
+html[data-theme="dark"] .ai-chat-msg.is-assistant code { background: rgba(99, 102, 241, 0.24); color: #c7d2fe; }
+html[data-theme="dark"] .ai-sec-block { background: #0f172a !important; border-color: rgba(148, 163, 184, 0.16) !important; }
+html[data-theme="dark"] .ai-chat-msg.is-assistant h3 { background: rgba(99, 102, 241, 0.22); color: #e0e7ff; }
+html[data-theme="dark"] .ai-typing-bubble { background: #162033; border-color: rgba(129, 140, 248, 0.36); }
+html[data-theme="dark"] .ai-typing-title { color: #c7d2fe; }
+html[data-theme="dark"] .ai-chat-composer { background: #0f172a; border-color: rgba(129, 140, 248, 0.32); }
+html[data-theme="dark"] .ai-chat-input { color: #f8fafc; }
+html[data-theme="dark"] .ai-status-pill.is-ready { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .ai-status-pill.is-demo { background: rgba(139, 92, 246, 0.2); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.38); }
+html[data-theme="dark"] .ai-status-pill.is-setup { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(251, 191, 36, 0.36); }
 """
 
 
@@ -3903,9 +4798,13 @@ def _now_warsaw() -> datetime:
 
 
 def build_live_payload(
-    data: ReportData, custom_tickers: list[str] | None = None
+    data: ReportData,
+    custom_tickers: list[str] | None = None,
+    *,
+    language: str = "en",
 ) -> dict[str, object]:
     """Build live HTML fragments and metadata for in-place DOM updates."""
+    lang = normalize_language(language)
     now_ts = _now_warsaw()
     tz_abbr = now_ts.tzname() or "CET"
     now_str = f"{now_ts.strftime('%H:%M:%S')} {tz_abbr}"
@@ -3915,25 +4814,27 @@ def build_live_payload(
         "currency": data.currency,
         "as_of": f"{data.measures.as_of} ({now_str})",
         "time_label": now_str,
-        "period_days": f"{data.measures.period_days} days",
+        "period_days": f"{data.measures.period_days} {tr(lang, 'days')}",
         "generated": generated_str,
         "charts": {
             key: json.loads(_report_figure(fig, key).to_json()) for key, fig in figures.items()
         },
-        "chart_headings": {key: _chart_heading(fig) for key, fig in figures.items()},
+        "chart_headings": {key: _chart_heading(fig, lang=lang) for key, fig in figures.items()},
         "custom_benchmarks": [
             build_custom_benchmark_payload(data.accounts, data.nav, ticker, data.currency)
             for ticker in (custom_tickers or [])
         ],
-        "kpi_html": _kpi_section(data),
+        "kpi_html": _kpi_section(data, lang=lang),
         "attribution_html": _attribution_section(data.attribution),
         "conversion_html": _conversion_summary_section(
             data.conversion_stats, data.conversion_losses
         ),
         "income_html": _income_table(data.income),
-        "risk_html": _risk_cards_html(data.risk, data.trade_stats),
+        "risk_html": _risk_cards_html(data.risk, data.trade_stats, lang=lang),
         "company_pnl_html": _table_html(format_company_pnl_table(data.company_pnl, data.currency)),
-        "holdings_structure_html": _holdings_structure_html(build_holdings_structure_data(data)),
+        "holdings_structure_html": _holdings_structure_html(
+            build_holdings_structure_data(data), lang=lang
+        ),
     }
 
 
@@ -3952,6 +4853,9 @@ _LIVE_SCRIPT = """
 (function() {
   const CURRENCY = __CURRENCY_JSON__;
   const IS_DEMO = __DEMO_JSON__;
+  const REPORT_LANG = __LANG_JSON__;
+  const INITIAL_THEME = __THEME_JSON__;
+  const REPORT_I18N = __I18N_JSON__;
   const PRELOADED_BENCHMARKS = __CUSTOM_BENCHMARKS_JSON__;
   const METRIC_DEFINITIONS = __METRIC_DEFINITIONS_JSON__;
   const INDICATOR_GUIDES = __INDICATOR_GUIDES_JSON__;
@@ -3962,6 +4866,8 @@ _LIVE_SCRIPT = """
   const AI_INITIAL_CHAT = __AI_INITIAL_CHAT_JSON__;
   const ADVISOR_PROMPT = __ADVISOR_PROMPT_JSON__;
   let AI_RADAR = __AI_RADAR_JSON__;
+  const DCF_DATA = __DCF_DATA_JSON__;
+  const QUAL_DATA = __QUAL_DATA_JSON__;
   const NAV_PREVIEWS = __NAV_PREVIEWS_JSON__;
   const POLL_INTERVAL_MS = 5000;
   const EXTRA_COLORS = ['#db2777', '#65a30d', '#f97316', '#4f46e5', '#0d9488', '#9333ea', '#0284c7', '#d97706'];
@@ -4142,40 +5048,271 @@ _LIVE_SCRIPT = """
     return settings;
   }
 
-  function activateSection(sectionId) {
+  function tStr(key) {
+    const table = (REPORT_I18N && REPORT_I18N[REPORT_LANG]) || (REPORT_I18N && REPORT_I18N.en) || {};
+    return table[key] || (REPORT_I18N && REPORT_I18N.en && REPORT_I18N.en[key]) || key;
+  }
+
+  function currentThemeIsDark() {
+    return document.documentElement.getAttribute('data-theme') === 'dark';
+  }
+
+  function applyPlotlyTheme(isDark, scope) {
+    if (!window.Plotly) return;
+    const root = scope || document;
+    const fontColor = isDark ? '#e2e8f0' : '#1e293b';
+    const tickColor = isDark ? '#cbd5e1' : '#475569';
+    const axisLine = isDark ? 'rgba(148,163,184,0.24)' : 'rgba(15,23,42,0.14)';
+    const zeroLine = isDark ? 'rgba(148,163,184,0.34)' : 'rgba(15,23,42,0.22)';
+    const legendBg = isDark ? 'rgba(15,23,42,0.0)' : 'rgba(255,255,255,0.0)';
+    root.querySelectorAll('.js-plotly-plot').forEach(function(gd) {
+      if (!gd || !gd.layout) return;
+      try {
+        window.Plotly.relayout(gd, {
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+          'font.color': fontColor,
+          'legend.font.color': fontColor,
+          'legend.bgcolor': legendBg,
+          'xaxis.tickfont.color': tickColor,
+          'xaxis.title.font.color': fontColor,
+          'xaxis.linecolor': axisLine,
+          'xaxis.zerolinecolor': zeroLine,
+          'yaxis.tickfont.color': tickColor,
+          'yaxis.title.font.color': fontColor,
+          'yaxis.linecolor': axisLine,
+          'yaxis.zerolinecolor': zeroLine
+        });
+      } catch (e) {}
+    });
+  }
+
+  function applyTheme(theme, persist) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    const isDark = next === 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    const iconEl = document.getElementById('theme-toggle-icon');
+    if (iconEl) iconEl.textContent = isDark ? '☀️' : '🌙';
+    applyPlotlyTheme(isDark);
+    if (persist) {
+      try { window.localStorage.setItem('spt_theme', next); } catch (e) {}
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.set_ui_prefs) {
+        try { window.pywebview.api.set_ui_prefs(null, next); } catch (e) {}
+      }
+    }
+  }
+
+  const reducedMotion = Boolean(
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  let revealObserver = null;
+
+  function ensureRevealObserver() {
+    if (revealObserver || reducedMotion || !('IntersectionObserver' in window)) return;
+    revealObserver = new IntersectionObserver(function(entries) {
+      entries.forEach(function(entry) {
+        if (entry.isIntersecting) {
+          const el = entry.target;
+          el.classList.add('is-revealed');
+          revealObserver.unobserve(el);
+        }
+      });
+    }, { threshold: 0.04, rootMargin: '0px 0px -16px 0px' });
+  }
+
+  function revealItemsInViewport(scope) {
+    const root = scope || document;
+    const vh = window.innerHeight || 900;
+    root.querySelectorAll('.reveal-item:not(.is-revealed)').forEach(function(el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      if (rect.top < vh * 0.99 && rect.bottom > 0) {
+        el.classList.add('is-revealed');
+        if (revealObserver) revealObserver.unobserve(el);
+      }
+    });
+  }
+
+  function preparePanelReveals(scope, forceImmediate) {
+    const root = scope || document;
+    const targets = root.querySelectorAll('.panel-block, .pit38-split-card, .qual-pillar-section');
+    ensureRevealObserver();
+    const vh = window.innerHeight || 900;
+    let inViewIdx = 0;
+
+    targets.forEach(function(el) {
+      el.classList.add('reveal-item');
+      if (reducedMotion || forceImmediate || document.body.classList.contains('show-all-sections')) {
+        el.style.setProperty('--reveal-delay', '0ms');
+        el.classList.add('is-revealed');
+        return;
+      }
+      el.classList.remove('is-revealed');
+      const rect = el.getBoundingClientRect();
+      if (rect.top < vh * 0.98 && rect.bottom > -20) {
+        const delay = Math.min(inViewIdx, 3) * 40;
+        inViewIdx += 1;
+        el.style.setProperty('--reveal-delay', delay + 'ms');
+        requestAnimationFrame(function() {
+          el.classList.add('is-revealed');
+        });
+      } else {
+        el.style.setProperty('--reveal-delay', '20ms');
+        if (revealObserver) revealObserver.observe(el);
+        else el.classList.add('is-revealed');
+      }
+    });
+  }
+
+  window.addEventListener('scroll', function() {
+    revealItemsInViewport(document);
+  }, { passive: true });
+
+  function flipAnimateTiles(mutateDom) {
+    const tiles = Array.from(document.querySelectorAll('.nav-cloud'));
+    if (reducedMotion || !tiles.length) {
+      mutateDom();
+      return;
+    }
+    const first = tiles.map(function(t) { return t.getBoundingClientRect(); });
+    mutateDom();
+    const last = tiles.map(function(t) { return t.getBoundingClientRect(); });
+    tiles.forEach(function(tile, i) {
+      const f = first[i];
+      const l = last[i];
+      if (!f || !l || !l.width || !l.height) return;
+      const dx = (f.left + f.width / 2) - (l.left + l.width / 2);
+      const dy = (f.top + f.height / 2) - (l.top + l.height / 2);
+      const sx = f.width / l.width;
+      const sy = f.height / l.height;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.02) return;
+      tile.style.transition = 'none';
+      tile.style.transform = 'translate3d(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px,0) scale(' + sx.toFixed(3) + ',' + sy.toFixed(3) + ')';
+    });
+    void document.body.offsetWidth;
+    requestAnimationFrame(function() {
+      tiles.forEach(function(tile) {
+        tile.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+        tile.style.transform = '';
+      });
+      setTimeout(function() {
+        tiles.forEach(function(tile) {
+          tile.style.transition = '';
+          tile.style.transform = '';
+        });
+      }, 260);
+    });
+  }
+
+  const BASE_REPORT_URL = window.location.pathname + window.location.search;
+
+  function returnToHub(fromPopstate) {
     hideHoverCard();
     deactivateActiveChart();
-    document.body.classList.remove('show-all-sections');
-    const showAllBtn = document.getElementById('btn-show-all');
-    if (showAllBtn) showAllBtn.classList.remove('active');
+    flipAnimateTiles(function() {
+      document.body.classList.remove('show-all-sections');
+      document.body.classList.add('hub-mode');
+      const showAllBtn = document.getElementById('btn-show-all');
+      if (showAllBtn) showAllBtn.classList.remove('active');
+      document.querySelectorAll('.tab-panel').forEach(function(panel) {
+        panel.classList.remove('active', 'is-zooming-in');
+      });
+      document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
+        cloud.classList.remove('active');
+        cloud.setAttribute('aria-selected', 'false');
+      });
+    });
+    if (!fromPopstate) {
+      try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 
-    const panels = document.querySelectorAll('.tab-panel');
-    const clouds = document.querySelectorAll('.nav-cloud');
-    panels.forEach(function(panel) {
-      panel.classList.toggle('active', panel.id === sectionId);
-    });
-    clouds.forEach(function(cloud) {
-      const active = cloud.getAttribute('data-target') === sectionId;
-      cloud.classList.toggle('active', active);
-      cloud.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
-    try {
-      history.replaceState(null, '', '#' + sectionId);
-    } catch (e) {}
+  function activateSection(sectionId, sourceBtn, skipHistory) {
+    hideHoverCard();
+    deactivateActiveChart();
+    const wasHub = document.body.classList.contains('hub-mode');
+    const wasAlreadySame = !wasHub && document.getElementById(sectionId) && document.getElementById(sectionId).classList.contains('active');
+    if (sectionId === 'analysis' && wasAlreadySame && window.__sptCompanyAnalysis && window.__sptCompanyAnalysis.setMode) {
+      window.__sptCompanyAnalysis.setMode('none');
+    }
+    const clickedBtn = sourceBtn || document.querySelector('.nav-cloud[data-target="' + sectionId + '"]');
+    let originX = 50;
+    if (clickedBtn) {
+      const r = clickedBtn.getBoundingClientRect();
+      const vw = window.innerWidth || 1440;
+      originX = Math.max(12, Math.min(88, ((r.left + r.width / 2) / vw) * 100));
+    }
+
+    const doSwitch = function() {
+      document.body.classList.remove('hub-mode', 'show-all-sections');
+      const showAllBtn = document.getElementById('btn-show-all');
+      if (showAllBtn) showAllBtn.classList.remove('active');
+
+      document.querySelectorAll('.tab-panel').forEach(function(panel) {
+        const isTarget = panel.id === sectionId;
+        panel.classList.toggle('active', isTarget);
+        panel.classList.remove('is-zooming-in');
+        if (isTarget) {
+          panel.style.setProperty('--zoom-ox', originX.toFixed(1) + '%');
+        }
+      });
+      document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
+        const active = cloud.getAttribute('data-target') === sectionId;
+        cloud.classList.toggle('active', active);
+        cloud.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    };
+
+    if (wasHub) flipAnimateTiles(doSwitch);
+    else doSwitch();
+
+    if (!skipHistory) {
+      try {
+        if (wasHub) history.pushState({ view: 'section', section: sectionId }, '', '#' + sectionId);
+        else history.replaceState({ view: 'section', section: sectionId }, '', '#' + sectionId);
+      } catch (e) {}
+    }
+
     requestAnimationFrame(function() {
       const activePanel = document.getElementById(sectionId);
-      resizeVisiblePlots(activePanel);
+      if (activePanel) {
+        void activePanel.offsetWidth;
+        activePanel.classList.add('is-zooming-in');
+        preparePanelReveals(activePanel, false);
+        resizeVisiblePlots(activePanel);
+        if (currentThemeIsDark()) applyPlotlyTheme(true, activePanel);
+      }
     });
   }
 
   function toggleShowAll() {
     hideHoverCard();
     deactivateActiveChart();
-    const showingAll = document.body.classList.toggle('show-all-sections');
-    const showAllBtn = document.getElementById('btn-show-all');
-    if (showAllBtn) showAllBtn.classList.toggle('active', showingAll);
+    const wasHub = document.body.classList.contains('hub-mode');
+    const doToggle = function() {
+      document.body.classList.remove('hub-mode');
+      const showingAll = document.body.classList.toggle('show-all-sections');
+      const showAllBtn = document.getElementById('btn-show-all');
+      if (showAllBtn) showAllBtn.classList.toggle('active', showingAll);
+      if (!showingAll && !document.querySelector('.tab-panel.active')) {
+        document.body.classList.add('hub-mode');
+      }
+    };
+    if (wasHub) flipAnimateTiles(doToggle);
+    else doToggle();
+    if (document.body.classList.contains('show-all-sections')) {
+      try {
+        if (wasHub) history.pushState({ view: 'all' }, '', '#all');
+        else history.replaceState({ view: 'all' }, '', '#all');
+      } catch (e) {}
+    } else if (document.body.classList.contains('hub-mode')) {
+      try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
+    }
     requestAnimationFrame(function() {
+      preparePanelReveals(document, true);
       resizeVisiblePlots(document);
+      if (currentThemeIsDark()) applyPlotlyTheme(true, document);
     });
   }
 
@@ -4319,7 +5456,7 @@ _LIVE_SCRIPT = """
     const dot = document.getElementById('live-dot');
     const text = document.getElementById('live-status-text');
     if (!badge || !dot || !text) return;
-    if (IS_DEMO) { badge.disabled = true; text.textContent = 'Offline synthetic demo'; dot.classList.remove('on'); return; }
+    if (IS_DEMO) { badge.disabled = true; text.textContent = REPORT_LANG === 'pl' ? 'Demo offline' : 'Offline synthetic demo'; dot.classList.remove('on'); return; }
     if (!(window.pywebview && window.pywebview.api && window.pywebview.api.get_live_update)) {
       badge.disabled = true;
       text.textContent = 'Saved snapshot';
@@ -4333,13 +5470,13 @@ _LIVE_SCRIPT = """
       badge.classList.remove('is-off');
       dot.classList.add('on');
       dot.classList.remove('off');
-      text.textContent = lastTime ? 'Live updates: ON · ' + lastTime : 'Live updates: ON';
+      text.textContent = lastTime ? (tStr('live_on') + ' · ' + lastTime) : tStr('live_on');
     } else {
       badge.classList.add('is-off');
       badge.classList.remove('is-on');
       dot.classList.add('off');
       dot.classList.remove('on');
-      text.textContent = 'Live updates: OFF';
+      text.textContent = tStr('live_off');
     }
   }
 
@@ -4379,6 +5516,7 @@ _LIVE_SCRIPT = """
             nextLayout.dragmode = nextLayout.dragmode || 'zoom';
           }
           await window.Plotly.react(gd, traces, nextLayout, nextCtx);
+          if (currentThemeIsDark()) applyPlotlyTheme(true, gd.closest('.chart') || gd);
         }
         for (const custom of payload.custom_benchmarks || []) {
           const btn = document.querySelector('[data-bench-key="' + custom.key + '"]');
@@ -4951,22 +6089,70 @@ _LIVE_SCRIPT = """
       });
     });
 
-    // 6-Section Cloud Navigation
+    // 8-Tile Spatial Bento Hub & Dock Navigation + Mouse Back -> Hub
+    try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
+
     document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
       cloud.addEventListener('click', function() {
         const target = cloud.getAttribute('data-target');
-        if (target) activateSection(target);
+        if (target) activateSection(target, cloud, false);
       });
     });
+
+    const hubHomeBtn = document.getElementById('btn-hub-home');
+    if (hubHomeBtn) {
+      hubHomeBtn.addEventListener('click', function() { returnToHub(false); });
+    }
 
     const showAllBtn = document.getElementById('btn-show-all');
     if (showAllBtn) {
       showAllBtn.addEventListener('click', toggleShowAll);
     }
 
+    window.addEventListener('popstate', function(ev) {
+      const guidePage = document.getElementById('indicator-guide');
+      if (guidePage && !guidePage.hidden) {
+        closeGuide(false);
+        return;
+      }
+      const st = ev.state;
+      if (!st || st.view === 'hub') {
+        if (!document.body.classList.contains('hub-mode')) returnToHub(true);
+        return;
+      }
+      if (st.view === 'section' && st.section) {
+        activateSection(st.section, null, true);
+      } else if (st.view === 'all') {
+        if (!document.body.classList.contains('show-all-sections')) toggleShowAll();
+      }
+    });
+
+    window.addEventListener('mouseup', function(e) {
+      if (e.button === 3) {
+        if (document.body.classList.contains('hub-mode')) {
+          e.preventDefault();
+        }
+      }
+    });
+
+    // Dark Mode toggle + initial theme sync
+    const themeToggleBtn = document.getElementById('theme-toggle-btn');
+    if (themeToggleBtn) {
+      themeToggleBtn.addEventListener('click', function() {
+        const next = currentThemeIsDark() ? 'light' : 'dark';
+        applyTheme(next, true);
+      });
+    }
+    let startTheme = INITIAL_THEME || 'light';
+    try {
+      const savedT = window.localStorage.getItem('spt_theme');
+      if (!window.pywebview && (savedT === 'dark' || savedT === 'light')) startTheme = savedT;
+    } catch (e) {}
+    applyTheme(startTheme, false);
+
     const hash = (window.location.hash || '').replace('#', '');
-    if (['overview', 'deposits', 'benchmarks', 'holdings', 'costs', 'pit38'].includes(hash)) {
-      activateSection(hash);
+    if (['overview', 'deposits', 'benchmarks', 'holdings', 'pit38', 'dcf', 'qual', 'ai'].includes(hash)) {
+      activateSection(hash, null, false);
     }
 
     function escHtml(val) {
@@ -5346,7 +6532,9 @@ _LIVE_SCRIPT = """
     // -----------------------------------------------------------------------
     // Deposit Analytics Interactive Controller
     // -----------------------------------------------------------------------
-    const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const MONTH_SHORT = REPORT_LANG === 'pl'
+      ? ['Sty', 'Lut', 'Mar', 'Kwi', 'Maj', 'Cze', 'Lip', 'Sie', 'Wrz', 'Paź', 'Lis', 'Gru']
+      : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const depSelectedYears = new Set(); // empty => All years
     let depGrouping = 'timeline'; // 'timeline' | 'calendar'
     let depSelectedMonth = null; // 1..12 or null
@@ -5430,16 +6618,16 @@ _LIVE_SCRIPT = """
       }).slice(0, 10);
 
       const yearsLabel = depSelectedYears.size === 0
-        ? 'All years'
+        ? tStr('dep_all_years')
         : Array.from(depSelectedYears).sort().join(' + ');
 
       const top10Heading = document.getElementById('dep-top10-heading');
-      if (top10Heading) top10Heading.textContent = 'Top 10 deposit months · ' + yearsLabel;
+      if (top10Heading) top10Heading.textContent = tStr('h_dep_top10') + ' · ' + yearsLabel;
 
       const top10Wrap = document.getElementById('deposits-top10-wrap');
       if (top10Wrap) {
         if (top10.length === 0) {
-          top10Wrap.innerHTML = '<p class="muted">No deposits in the selected year scope.</p>';
+          top10Wrap.innerHTML = '<p class="muted">' + escHtml(tStr('dep_no_ops')) + '</p>';
         } else {
           const rowsHtml = top10.map(function(r, idx) {
             const share = yearScopeTotal > 0 ? (r.total_amount / yearScopeTotal * 100).toFixed(2) + '%' : '0.00%';
@@ -5456,7 +6644,7 @@ _LIVE_SCRIPT = """
           }).join('');
           top10Wrap.innerHTML = (
             '<div class="table-wrap" data-no-collapse="1"><table class="data" id="deposits-top10-table">' +
-            '<thead><tr><th>Rank</th><th>Month</th><th>Deposits</th><th>Total (' + escHtml(curr) + ')</th><th>Share</th></tr></thead>' +
+            '<thead><tr><th>' + escHtml(tStr('dep_rank')) + '</th><th>' + escHtml(tStr('dep_month_col')) + '</th><th>' + escHtml(tStr('dep_deposits_col')) + '</th><th>' + escHtml(tStr('dep_total_col')) + ' (' + escHtml(curr) + ')</th><th>' + escHtml(tStr('dep_share_col')) + '</th></tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody></table></div>'
           );
           enableTableSorting(top10Wrap);
@@ -5465,7 +6653,7 @@ _LIVE_SCRIPT = """
 
       // Filter operations down to inspected month (if active)
       let inspectedOps = yearOps;
-      let monthScopeLabel = 'All months';
+      let monthScopeLabel = tStr('dep_all_months');
       if (depPinnedYearMonth) {
         inspectedOps = yearOps.filter(function(op) { return op.year_month === depPinnedYearMonth; });
         const parts = depPinnedYearMonth.split('-');
@@ -5616,6 +6804,7 @@ _LIVE_SCRIPT = """
           nextLayout,
           gd._context
         );
+        if (currentThemeIsDark()) applyPlotlyTheme(true, gd.closest('.chart') || gd);
         bindDepositsPlotClick();
       }
     }
@@ -5724,93 +6913,51 @@ _LIVE_SCRIPT = """
       if (!summary) return;
 
       const scopeLabel = pitSelectedYear === 'all'
-        ? 'All years'
-        : (summary.is_ytd ? (pitSelectedYear + ' YTD estimate') : pitSelectedYear);
+        ? tStr('pit_all_years')
+        : (summary.is_ytd ? (pitSelectedYear + ' ' + tStr('pit_ytd_est')) : pitSelectedYear);
 
       const cardsWrap = document.getElementById('pit38-cards-wrap');
       if (cardsWrap) {
-        const net = Number(summary.section_c_net_pln || 0);
-        const netSign = net > 0 ? '+' : '';
-        const netTone = net >= 0 ? 'pos' : 'neg';
-        const netSub = net >= 0 ? 'Dochód' : 'Strata (0 PLN tax)';
         const secCTax = Number(summary.section_c_tax_pln || 0);
         const divDue = Number(summary.dividends_tax_due_pln || 0);
         const totTax = Number(summary.total_tax_due_pln || 0);
+        const rndLbl = tStr('pit_rounded');
 
         cardsWrap.innerHTML = (
           '<div class="pit38-hero-grid">' +
-          buildStatCardJs(
-            'Total PIT-38 tax payable (' + scopeLabel + ')',
-            fmtNum(totTax, 2) + ' PLN',
-            'rounded: ' + Number(summary.total_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-            totTax > 0 ? 'neg' : 'pos',
-            'pit38_total_tax',
-            'pit38-total-card'
-          ) +
+            buildStatCardJs(
+              tStr('pit_total') + ' (' + scopeLabel + ')',
+              fmtNum(totTax, 2) + ' PLN',
+              rndLbl + ': ' + Number(summary.total_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
+              totTax > 0 ? 'neg' : 'pos',
+              'pit38_total_tax',
+              'pit38-total-card'
+            ) +
           '</div>' +
-          '<h3 class="pit38-subhead">Section C — Equity sales (FIFO, Art. 30b)</h3>' +
-          '<div class="stat-grid pit38-grid">' +
-          buildStatCardJs(
-            'Revenue (Przychód)',
-            fmtNum(summary.section_c_revenue_pln, 2) + ' PLN',
-            Number(summary.sold_lots_count || 0) + ' FIFO lots · D−1 NBP',
-            'neutral',
-            'pit38_revenue'
-          ) +
-          buildStatCardJs(
-            'Costs (Koszty)',
-            fmtNum(summary.section_c_costs_pln, 2) + ' PLN',
-            'commissions: ' + fmtNum(summary.section_c_commissions_pln, 2) + ' PLN',
-            'neutral',
-            'pit38_costs'
-          ) +
-          buildStatCardJs(
-            'Profit / loss',
-            netSign + fmtNum(net, 2) + ' PLN',
-            netSub,
-            netTone,
-            'pit38_income'
-          ) +
-          buildStatCardJs(
-            '19% tax due',
-            fmtNum(secCTax, 2) + ' PLN',
-            'base ' + Number(summary.section_c_tax_base_rounded_pln || 0).toLocaleString('en-US') + ' → ' + Number(summary.section_c_tax_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-            secCTax > 0 ? 'neg' : 'pos',
-            null
-          ) +
+          '<div class="pit38-hairline" aria-hidden="true">' +
+            '<span class="pit38-stem"></span>' +
+            '<span class="pit38-bar"></span>' +
           '</div>' +
-          '<h3 class="pit38-subhead">Dividends & foreign WHT (Art. 30a)</h3>' +
-          '<div class="stat-grid pit38-grid">' +
-          buildStatCardJs(
-            'Gross dividends',
-            fmtNum(summary.dividends_gross_pln, 2) + ' PLN',
-            Number(summary.dividends_count || 0) + ' payouts · D−1 NBP',
-            'neutral',
-            null
-          ) +
-          buildStatCardJs(
-            'Polish 19% tax',
-            fmtNum(summary.dividends_polish_tax_19_pln, 2) + ' PLN',
-            '',
-            'neutral',
-            null
-          ) +
-          buildStatCardJs(
-            'Foreign WHT credit',
-            fmtNum(summary.dividends_wht_credit_pln, 2) + ' PLN',
-            'paid abroad: ' + fmtNum(summary.dividends_wht_paid_pln, 2) + ' PLN',
-            Number(summary.dividends_wht_credit_pln || 0) > 0 ? 'pos' : 'neutral',
-            'pit38_wht_credit'
-          ) +
-          buildStatCardJs(
-            'Dividend tax due',
-            fmtNum(divDue, 2) + ' PLN',
-            'rounded: ' + Number(summary.dividends_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-            divDue > 0 ? 'neg' : 'pos',
-            null
-          ) +
+          '<div class="pit38-split-grid">' +
+            buildStatCardJs(
+              tStr('pit_19'),
+              fmtNum(secCTax, 2) + ' PLN',
+              tStr('pit_eq_sub') + ' · ' + rndLbl + ': ' + Number(summary.section_c_tax_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
+              secCTax > 0 ? 'neg' : 'pos',
+              null,
+              'pit38-split-card pit38-split-left'
+            ) +
+            buildStatCardJs(
+              tStr('pit_div'),
+              fmtNum(divDue, 2) + ' PLN',
+              tStr('pit_div_sub') + ' · ' + rndLbl + ': ' + Number(summary.dividends_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
+              divDue > 0 ? 'neg' : 'pos',
+              null,
+              'pit38-split-card pit38-split-right'
+            ) +
           '</div>'
         );
+        preparePanelReveals(cardsWrap, false);
       }
     }
 
@@ -5823,48 +6970,12 @@ _LIVE_SCRIPT = """
       });
     });
 
-    const pitExportBtn = document.getElementById('export-pit38-csv');
-    if (pitExportBtn) {
-      pitExportBtn.addEventListener('click', function() {
-        if (!PIT38_DATA) return;
-        const rows = [
-          ['Category', 'TaxYear', 'Symbol', 'BuyDate', 'SellOrDivDate', 'Shares', 'Currency', 'BuyNBP_D1', 'SellOrDivNBP_D1', 'CostOrWhtPLN', 'RevenueOrGrossPLN', 'TaxOrGainPLN']
-        ];
-        (PIT38_DATA.fifo_matches || []).filter(function(m) {
-          return pitSelectedYear === 'all' || String(m.tax_year) === pitSelectedYear;
-        }).forEach(function(m) {
-          rows.push([
-            'FIFO_SALE', m.tax_year, m.symbol, m.buy_date, m.sell_date, m.shares,
-            m.currency, m.buy_nbp_rate, m.sell_nbp_rate, m.deductible_cost_pln,
-            m.revenue_pln, m.gain_loss_pln
-          ]);
-        });
-        (PIT38_DATA.dividends || []).filter(function(d) {
-          return pitSelectedYear === 'all' || String(d.tax_year) === pitSelectedYear;
-        }).forEach(function(d) {
-          rows.push([
-            'DIVIDEND', d.tax_year, d.symbol, '', d.date, '',
-            d.currency, '', d.nbp_rate, d.wht_credit_pln,
-            d.gross_pln, d.tax_due_pln
-          ]);
-        });
-        const csv = '\\ufeff' + rows.map(function(row) {
-          return row.map(function(v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(';');
-        }).join('\\r\\n');
-        const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8;'}));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'pit38-' + pitSelectedYear + '.csv';
-        a.click();
-        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
-      });
-    }
-
     // Compact Circular Navigation Tab Hover Previews
     (function initNavHoverPreview() {
       const previewEl = document.getElementById('nav-hover-preview');
       if (!previewEl || !NAV_PREVIEWS) return;
       let hideTimer = null;
+      let lastShownAt = 0;
 
       function hidePreview() {
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
@@ -5873,7 +6984,9 @@ _LIVE_SCRIPT = """
       }
 
       function showPreview(btn) {
+        if (document.body.classList.contains('hub-mode')) { hidePreview(); return; }
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+        lastShownAt = Date.now();
         const key = btn.getAttribute('data-target');
         const info = key && NAV_PREVIEWS[key];
         if (!info) { hidePreview(); return; }
@@ -5907,35 +7020,34 @@ _LIVE_SCRIPT = """
         btn.addEventListener('blur', hidePreview);
         btn.addEventListener('click', hidePreview);
       });
-      window.addEventListener('scroll', hidePreview, { passive: true });
+      window.addEventListener('scroll', function() {
+        if (Date.now() - lastShownAt > 120) hidePreview();
+      }, { passive: true });
       document.addEventListener('keydown', function(e) { if (e.key === 'Escape') hidePreview(); });
     })();
 
-    // Earnings & Revisions Radar (inside Holdings tab)
+    // Earnings & Revisions Radar (inside Holdings tab; auto-loaded on startup)
     (function initHoldingsRadar() {
-      const radarRefreshBtn = document.getElementById('radar-refresh-btn');
-      const radarNoteEl = document.getElementById('radar-status-note');
-
       function renderRadar(radarObj) {
         const srcWrap = document.getElementById('radar-source-pills');
         const kpiWrap = document.getElementById('radar-kpi-row');
         const tblWrap = document.getElementById('radar-table-wrap');
-        const newsWrap = document.getElementById('radar-news-wrap');
         if (!tblWrap) return;
 
         const r = radarObj || { mode: 'live', holdings: [], summary: {} };
         const holdings = Array.isArray(r.holdings) ? r.holdings : [];
         const sum = r.summary || {};
+        const isPl = REPORT_LANG === 'pl';
 
         if (srcWrap) {
           if (r.mode === 'demo') {
-            srcWrap.innerHTML = '<span class="radar-src-pill is-demo">Synthetic Demo Radar</span>';
+            srcWrap.innerHTML = '<span class="radar-src-pill is-demo">' + (isPl ? 'Dane demo' : 'Synthetic Demo Radar') + '</span>';
           } else {
             srcWrap.innerHTML =
               '<span class="radar-src-pill">Yahoo Finance</span>' +
               (r.finnhub_configured
-                ? '<span class="radar-src-pill is-fh">Finnhub Connected</span>'
-                : '<span class="radar-src-pill">Finnhub Optional</span>');
+                ? '<span class="radar-src-pill is-fh">Finnhub</span>'
+                : '');
           }
         }
 
@@ -5951,17 +7063,16 @@ _LIVE_SCRIPT = """
           const revVal = '+' + u30 + ' / −' + d30;
 
           const nxt = sum.next_earnings;
-          const nxtVal = nxt && nxt.symbol ? (nxt.symbol + ' · ' + nxt.date) : 'No upcoming dates';
+          const nxtVal = nxt && nxt.symbol ? (nxt.symbol + ' · ' + nxt.date) : (isPl ? 'Brak nadchodzących dat' : 'No upcoming dates');
 
           kpiWrap.innerHTML =
-            buildStatCardJs('Target upside', upVal, covW + '% covered', upTone, null, '') +
-            buildStatCardJs('30d EPS revisions', revVal, 'up / down', revTone, null, '') +
-            buildStatCardJs('Next earnings', nxtVal, '', 'neutral', null, '');
+            buildStatCardJs(isPl ? 'Potencjał ceny' : 'Target upside', upVal, covW + (isPl ? '% pokrycia' : '% covered'), upTone, null, '') +
+            buildStatCardJs(isPl ? 'Rewizje EPS (30d)' : '30d EPS revisions', revVal, isPl ? 'w górę / w dół' : 'up / down', revTone, null, '') +
+            buildStatCardJs(isPl ? 'Najbliższe wyniki' : 'Next earnings', nxtVal, '', 'neutral', null, '');
         }
 
         if (!holdings.length) {
-          tblWrap.innerHTML = '<p class="muted" style="padding: 12px 4px;">No active equity holdings available for radar coverage.</p>';
-          if (newsWrap) newsWrap.innerHTML = '';
+          tblWrap.innerHTML = '<p class="muted" style="padding: 12px 4px;">' + (isPl ? 'Brak otwartych pozycji akcyjnych dla radaru.' : 'No active equity holdings available for radar coverage.') + '</p>';
           return;
         }
 
@@ -5996,7 +7107,7 @@ _LIVE_SCRIPT = """
           const curPx = h.current_price;
           const tMean = h.target_mean;
           const upside = h.target_upside_pct;
-          let targetCell = '<span class="muted">No analyst target</span>';
+          let targetCell = '<span class="muted">' + (isPl ? 'Brak celu' : 'No analyst target') + '</span>';
           if (tMean != null) {
             const upCls = upside == null ? 'is-flat' : (upside > 0 ? 'is-pos' : (upside < 0 ? 'is-neg' : 'is-flat'));
             const upTxt = upside == null ? '' : ('<span class="radar-upside-pill ' + upCls + '">' + (upside >= 0 ? '+' : '') + Number(upside).toFixed(1) + '%</span>');
@@ -6006,18 +7117,18 @@ _LIVE_SCRIPT = """
                 buildRangeBar(curPx, h.target_low, tMean, h.target_high) +
               '</div>';
           } else if (curPx != null) {
-            targetCell = '<span class="muted">' + fmtNum(curPx, 2) + ' · No target</span>';
+            targetCell = '<span class="muted">' + fmtNum(curPx, 2) + ' · ' + (isPl ? 'Brak celu' : 'No target') + '</span>';
           }
 
           const cnt = Number(h.analyst_count || 0);
-          const consText = (h.consensus || 'No rating') + (cnt > 0 ? (' (' + cnt + ')') : '');
+          const consText = (h.consensus || (isPl ? 'Brak oceny' : 'No rating')) + (cnt > 0 ? (' (' + cnt + ')') : '');
           const consCell = '<span class="radar-cons-pill ' + consClass(h.consensus) + '">' + escHtml(consText) + '</span>';
 
           let revCell = '<span class="muted">—</span>';
           if (h.eps_rev_up_30d != null || h.eps_rev_down_30d != null) {
             const trend90 = h.eps_trend_change_90d_pct;
             const trendTxt = trend90 != null
-              ? '<div class="radar-rev-trend">90d EPS trend: <strong>' + (trend90 >= 0 ? '+' : '') + Number(trend90).toFixed(1) + '%</strong></div>'
+              ? '<div class="radar-rev-trend">90d EPS: <strong>' + (trend90 >= 0 ? '+' : '') + Number(trend90).toFixed(1) + '%</strong></div>'
               : '';
             revCell =
               '<div class="radar-rev-pair">' +
@@ -6063,101 +7174,23 @@ _LIVE_SCRIPT = """
         tblWrap.innerHTML =
           '<table class="data" id="radar-table">' +
             '<thead><tr>' +
-              '<th>Holding</th>' +
-              '<th>Price → Mean Target</th>' +
-              '<th>Consensus</th>' +
-              '<th>EPS Revisions (30d)</th>' +
-              '<th>Next Earnings / Last Surprise</th>' +
-              '<th>Latest Analyst Action</th>' +
+              '<th>' + (isPl ? 'Spółka' : 'Holding') + '</th>' +
+              '<th>' + (isPl ? 'Cena → Średni cel' : 'Price → Mean Target') + '</th>' +
+              '<th>' + (isPl ? 'Konsensus' : 'Consensus') + '</th>' +
+              '<th>' + (isPl ? 'Rewizje EPS (30d)' : 'EPS Revisions (30d)') + '</th>' +
+              '<th>' + (isPl ? 'Wyniki / Zaskoczenie' : 'Next Earnings / Last Surprise') + '</th>' +
+              '<th>' + (isPl ? 'Ostatnia rekomendacja' : 'Latest Analyst Action') + '</th>' +
             '</tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
           '</table>';
-
-        if (newsWrap) {
-          const feed = Array.isArray(sum.news_feed) ? sum.news_feed.slice(0, 8) : [];
-          if (!feed.length) {
-            newsWrap.innerHTML = '';
-          } else {
-            const itemsHtml = feed.map(function(item) {
-              const titleHtml = item.url
-                ? '<a class="radar-news-headline" href="' + escHtml(item.url) + '" target="_blank" rel="noopener noreferrer">' + escHtml(item.headline || '') + '</a>'
-                : '<span class="radar-news-headline">' + escHtml(item.headline || '') + '</span>';
-              return (
-                '<div class="radar-news-item">' +
-                  '<span class="radar-news-sym">' + escHtml(item.symbol || '') + '</span>' +
-                  titleHtml +
-                  '<span class="radar-news-meta">' + escHtml([item.source, item.date].filter(Boolean).join(' · ')) + '</span>' +
-                '</div>'
-              );
-            }).join('');
-            newsWrap.innerHTML =
-              '<h3 class="radar-news-title">Latest Portfolio Headlines</h3>' +
-              '<div class="radar-news-list">' + itemsHtml + '</div>';
-          }
-        }
-      }
-
-      if (radarRefreshBtn) {
-        radarRefreshBtn.addEventListener('click', async function() {
-          if (IS_DEMO) {
-            if (radarNoteEl) {
-              radarNoteEl.className = 'ai-inline-feedback';
-              radarNoteEl.textContent = 'Demo mode uses synthetic offline radar data. Open a real XTB export in the Desktop app to fetch live Yahoo Finance & Finnhub updates.';
-            }
-            return;
-          }
-          if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.refresh_ai_radar) {
-            if (radarNoteEl) {
-              radarNoteEl.className = 'ai-inline-feedback';
-              radarNoteEl.textContent = 'Live radar refresh is available inside the Desktop app.';
-            }
-            return;
-          }
-          radarRefreshBtn.disabled = true;
-          radarRefreshBtn.textContent = 'Refreshing…';
-          if (radarNoteEl) { radarNoteEl.className = 'ai-inline-feedback'; radarNoteEl.textContent = 'Fetching fresh Yahoo Finance & Finnhub data…'; }
-          try {
-            const res = await window.pywebview.api.refresh_ai_radar(CURRENCY);
-            if (!res || !res.ok) throw new Error((res && res.error) || 'Radar refresh failed.');
-            AI_RADAR = res.radar;
-            if (res.external_enrichment && AI_CONTEXT) {
-              AI_CONTEXT.external_enrichment = res.external_enrichment;
-            }
-            renderRadar(AI_RADAR);
-            if (radarNoteEl) {
-              radarNoteEl.className = 'ai-inline-feedback';
-              radarNoteEl.textContent = 'Radar updated with fresh market data and synced to Portfolio AI Insights.';
-            }
-          } catch (err) {
-            if (radarNoteEl) {
-              radarNoteEl.className = 'ai-inline-feedback is-error';
-              radarNoteEl.textContent = err && err.message ? err.message : String(err);
-            }
-          } finally {
-            radarRefreshBtn.disabled = false;
-            radarRefreshBtn.textContent = 'Refresh';
-          }
-        });
       }
 
       renderRadar(AI_RADAR);
     })();
 
-    // Portfolio AI Insights: Clean Financial Advisor Chat Studio (BYOK + Quota Guardrails)
+    // Portfolio AI Insights: Streamlined Financial Advisor Chat Studio (Model selector only)
     (function initAiChatStudio() {
       const modelSel = document.getElementById('ai-model-select');
-      const langSel = document.getElementById('ai-lang-select');
-      const settingsToggle = document.getElementById('ai-settings-toggle');
-      const settingsDrawer = document.getElementById('ai-settings-drawer');
-      const keyInput = document.getElementById('ai-api-key-input');
-      const fhKeyInput = document.getElementById('ai-finnhub-key-input');
-      const saveKeyBtn = document.getElementById('ai-save-key-btn');
-      const clearKeyBtn = document.getElementById('ai-clear-key-btn');
-      const clearChatBtn = document.getElementById('ai-chat-clear-btn');
-      const settingsFb = document.getElementById('ai-settings-feedback');
-      const statusPill = document.getElementById('ai-key-status-pill');
-      const googleStatusEl = document.getElementById('ai-google-status');
-      const finnhubStatusEl = document.getElementById('ai-finnhub-status');
       const startersWrap = document.getElementById('ai-starter-prompts');
       const chatForm = document.getElementById('ai-chat-form');
       const chatInput = document.getElementById('ai-chat-input');
@@ -6165,6 +7198,7 @@ _LIVE_SCRIPT = """
       const chatThread = document.getElementById('ai-chat-thread');
       if (!chatThread) return;
 
+      const LANG = REPORT_LANG === 'pl' ? 'pl' : 'en';
       const STARTER_PROMPTS = {
         en: [
           {
@@ -6249,9 +7283,8 @@ _LIVE_SCRIPT = """
           '</g>' +
         '</svg>';
 
-      let aiSessionKey = '';
-      let aiConfigured = Boolean(AI_STATUS && AI_STATUS.configured);
-      let fhConfigured = Boolean(AI_STATUS && AI_STATUS.finnhub_configured);
+      const agyAvailable = Boolean(AI_STATUS && AI_STATUS.agy_available);
+      const activeProvider = agyAvailable ? 'agy' : ((AI_STATUS && AI_STATUS.provider) || 'gemini_api');
       let aiBusy = false;
       let lastRequestAt = 0;
       const COOLDOWN_MS = 3000;
@@ -6261,51 +7294,9 @@ _LIVE_SCRIPT = """
         return Boolean(window.pywebview && window.pywebview.api && window.pywebview.api.ask_ai_question);
       }
 
-      function sourceNice(src) {
-        if (src === '.env') return '.env';
-        if (src === 'local_config') return 'local config';
-        if (src === 'browser_session') return 'browser session';
-        if (src === 'demo') return 'demo';
-        return src || 'environment';
-      }
-
-      function updateStatusUI(statusObj) {
-        const st = statusObj || {};
-        aiConfigured = Boolean(st.configured || aiSessionKey);
-        fhConfigured = Boolean(st.finnhub_configured);
-        const gSrc = aiSessionKey ? 'browser_session' : (st.source || 'none');
-        const fSrc = st.finnhub_source || 'none';
-
-        if (statusPill) {
-          statusPill.classList.remove('is-ready', 'is-demo', 'is-setup');
-          if (IS_DEMO && !aiSessionKey && !st.configured) {
-            statusPill.classList.add('is-demo');
-            statusPill.textContent = 'Demo · BYOK ready';
-          } else if (aiConfigured && fhConfigured) {
-            statusPill.classList.add('is-ready');
-            statusPill.textContent = 'Gemini + Finnhub';
-          } else if (aiConfigured) {
-            statusPill.classList.add('is-ready');
-            statusPill.textContent = 'Gemini (' + sourceNice(gSrc) + ')';
-          } else {
-            statusPill.classList.add('is-setup');
-            statusPill.textContent = 'Add API Key';
-          }
-        }
-        if (googleStatusEl) {
-          googleStatusEl.className = 'ai-key-state ' + (aiConfigured ? 'is-on' : 'is-off');
-          googleStatusEl.textContent = aiConfigured ? ('Connected (' + sourceNice(gSrc) + ')') : 'Not configured';
-        }
-        if (finnhubStatusEl) {
-          finnhubStatusEl.className = 'ai-key-state ' + (fhConfigured ? 'is-on' : 'is-opt');
-          finnhubStatusEl.textContent = fhConfigured ? ('Connected (' + sourceNice(fSrc) + ')') : 'Optional';
-        }
-      }
-
       function renderStarterPrompts() {
         if (!startersWrap) return;
-        const lang = (langSel && langSel.value === 'pl') ? 'pl' : 'en';
-        const cards = STARTER_PROMPTS[lang] || STARTER_PROMPTS.en;
+        const cards = STARTER_PROMPTS[LANG] || STARTER_PROMPTS.en;
         startersWrap.innerHTML = cards.map(function(item, idx) {
           return (
             '<button type="button" class="ai-starter-card" data-starter-idx="' + idx + '">' +
@@ -6323,21 +7314,18 @@ _LIVE_SCRIPT = """
           });
         });
         if (chatInput) {
-          chatInput.placeholder = lang === 'pl'
-            ? 'Zapytaj o swój portfel…'
-            : 'Ask about your portfolio…';
+          chatInput.placeholder = LANG === 'pl' ? 'Zapytaj o swój portfel…' : 'Ask about your portfolio…';
         }
         if (chatSendBtn && !aiBusy) {
-          chatSendBtn.textContent = lang === 'pl' ? 'Wyślij' : 'Send';
+          chatSendBtn.textContent = LANG === 'pl' ? 'Wyślij' : 'Send';
         }
       }
 
       function renderEmptyGreeting() {
         if (!chatThread) return;
-        const lang = (langSel && langSel.value === 'pl') ? 'pl' : 'en';
-        const title = (aiConfigured || aiSessionKey)
-          ? (lang === 'pl' ? 'Wybierz pytanie powyżej lub napisz własne' : 'Pick a prompt above or ask anything below')
-          : (lang === 'pl' ? 'Dodaj swój klucz w „API Keys”, aby uruchomić czat' : 'Add your free key in "API Keys" to start chatting');
+        const title = LANG === 'pl'
+          ? 'Wybierz pytanie powyżej lub napisz własne'
+          : 'Pick a prompt above or ask anything below';
         chatThread.innerHTML = '<div class="ai-chat-empty"><strong>' + escHtml(title) + '</strong></div>';
       }
 
@@ -6413,11 +7401,11 @@ _LIVE_SCRIPT = """
         }
       }
 
-      function showTypingIndicator(model, lang) {
+      function showTypingIndicator(model) {
         clearEmptyGreeting();
         const existing = document.getElementById('ai-typing-row');
         if (existing) existing.remove();
-        const isPl = lang === 'pl';
+        const isPl = LANG === 'pl';
         const row = document.createElement('div');
         row.id = 'ai-typing-row';
         row.className = 'ai-chat-row';
@@ -6429,7 +7417,7 @@ _LIVE_SCRIPT = """
                 '<span>' + escHtml(isPl ? 'Doradca pisze odpowiedź' : 'Advisor is writing a response') + '</span>' +
                 '<span class="ai-typing-dots"><span></span><span></span><span></span></span>' +
               '</div>' +
-              '<div class="ai-typing-sub">' + escHtml((isPl ? 'Analiza portfela i newsów · ' : 'Analyzing portfolio & market radar · ') + model) + '</div>' +
+              '<div class="ai-typing-sub">' + escHtml((isPl ? 'Analiza portfela i sieci · ' : 'Analyzing portfolio & web · ') + model) + '</div>' +
             '</div>' +
           '</div>';
         chatThread.appendChild(row);
@@ -6443,49 +7431,13 @@ _LIVE_SCRIPT = """
 
       function setBusyState(busyFlag) {
         aiBusy = Boolean(busyFlag);
-        const lang = (langSel && langSel.value === 'pl') ? 'pl' : 'en';
         if (chatSendBtn) {
           chatSendBtn.disabled = aiBusy;
-          chatSendBtn.textContent = aiBusy ? (lang === 'pl' ? 'Pisze…' : 'Writing…') : (lang === 'pl' ? 'Wyślij' : 'Send');
+          chatSendBtn.textContent = aiBusy ? (LANG === 'pl' ? 'Pisze…' : 'Writing…') : (LANG === 'pl' ? 'Wyślij' : 'Send');
         }
         if (startersWrap) {
           startersWrap.querySelectorAll('button').forEach(function(b) { b.disabled = aiBusy; });
         }
-      }
-
-      async function browserDirectGemini(model, systemText, contents) {
-        if (!aiSessionKey) {
-          throw new Error('Open "API Keys" and enter your Google AI Studio API key for this browser session.');
-        }
-        const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
-        const genConfig = { temperature: 0.4 };
-        if (/^gemini-(4|3\\.8)/i.test(model)) genConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-        // At most 1 retry on transient 503 (never retry 429) to protect RPM/RPD quota
-        for (let attempt = 0; attempt <= 1; attempt++) {
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiSessionKey },
-            body: JSON.stringify({
-              system_instruction: { parts: [{ text: systemText }] },
-              contents: contents,
-              generationConfig: genConfig
-            })
-          });
-          const payload = await resp.json().catch(function() { return {}; });
-          if (resp.ok) {
-            const parts = (((payload.candidates || [])[0] || {}).content || {}).parts || [];
-            const text = parts.filter(function(p) { return p && !p.thought && p.text; }).map(function(p) { return p.text || ''; }).join('').trim();
-            if (!text) throw new Error('Gemini returned an empty response.');
-            return text;
-          }
-          if (resp.status === 503 && attempt === 0) {
-            await new Promise(function(r) { setTimeout(r, 2000); });
-            continue;
-          }
-          const msg = (payload && payload.error && payload.error.message) || ('Gemini API error (' + resp.status + ')');
-          throw new Error(msg.replace(aiSessionKey, '[REDACTED]'));
-        }
-        throw new Error('Selected model "' + model + '" is temporarily overloaded. Please wait a moment and try again.');
       }
 
       async function sendAiQuestion(questionText) {
@@ -6494,44 +7446,29 @@ _LIVE_SCRIPT = """
         const now = Date.now();
         if (now - lastRequestAt < COOLDOWN_MS) {
           const waitSec = Math.ceil((COOLDOWN_MS - (now - lastRequestAt)) / 1000);
-          appendChatMessage('error', 'Rate-limit guard: please wait ' + waitSec + 's before sending the next request.');
+          appendChatMessage('error', (LANG === 'pl' ? 'Odczekaj ' : 'Please wait ') + waitSec + 's.');
           return;
         }
-        const model = (modelSel && modelSel.value) || 'gemini-4-hydrogen';
-        const lang = (langSel && langSel.value) || 'en';
-        if (!hasDesktopAiBridge() && !aiSessionKey) {
-          if (settingsDrawer) {
-            settingsDrawer.hidden = false;
-            if (settingsToggle) settingsToggle.setAttribute('aria-expanded', 'true');
-          }
-          appendChatMessage('error', 'Connect your own free Google AI Studio key in API Keys above to chat live.');
+        const model = (modelSel && modelSel.value) || (activeProvider === 'agy' ? 'gemini-4-neon-xhigh' : 'gemini-4-hydrogen');
+        if (!hasDesktopAiBridge()) {
+          appendChatMessage(
+            'error',
+            LANG === 'pl'
+              ? 'Czat AI na żywo wymaga uruchomienia aplikacji Desktop (Antigravity CLI).'
+              : 'Live AI chat requires running the Desktop app (Antigravity CLI).'
+          );
           return;
         }
         appendChatMessage('user', q);
         if (chatInput) chatInput.value = '';
         setBusyState(true);
-        showTypingIndicator(model, lang);
+        showTypingIndicator(model);
         lastRequestAt = Date.now();
         try {
-          let answer = '';
-          let usedModel = model;
-          if (hasDesktopAiBridge()) {
-            const res = await window.pywebview.api.ask_ai_question(q, model, aiChatHistory.slice(-4), CURRENCY, lang);
-            if (!res || !res.ok) throw new Error((res && res.error) || 'Question failed.');
-            answer = res.answer || '';
-            usedModel = res.model || model;
-          } else {
-            const langNote = lang === 'pl' ? '\\nPreferred output language: Polish (Polski) — 100% natural Polish.' : '';
-            const contents = [
-              { role: 'user', parts: [{ text: 'Reference PORTFOLIO_JSON:\\n' + JSON.stringify(AI_CONTEXT) }] },
-              { role: 'model', parts: [{ text: 'Understood. I am ready to advise based on your portfolio metrics and market radar.' }] }
-            ];
-            aiChatHistory.slice(-4).forEach(function(t) {
-              contents.push({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }] });
-            });
-            contents.push({ role: 'user', parts: [{ text: q }] });
-            answer = await browserDirectGemini(model, ADVISOR_PROMPT + langNote, contents);
-          }
+          const res = await window.pywebview.api.ask_ai_question(q, model, aiChatHistory.slice(-4), CURRENCY, LANG, activeProvider);
+          if (!res || !res.ok) throw new Error((res && res.error) || 'Question failed.');
+          const answer = res.answer || '';
+          const usedModel = res.model || model;
           removeTypingIndicator();
           aiChatHistory.push({ role: 'user', text: q });
           aiChatHistory.push({ role: 'assistant', text: answer });
@@ -6545,92 +7482,18 @@ _LIVE_SCRIPT = """
         }
       }
 
-      if (settingsToggle && settingsDrawer) {
-        settingsToggle.addEventListener('click', function() {
-          settingsDrawer.hidden = !settingsDrawer.hidden;
-          settingsToggle.setAttribute('aria-expanded', settingsDrawer.hidden ? 'false' : 'true');
-        });
-      }
-
-      if (saveKeyBtn && keyInput) {
-        saveKeyBtn.addEventListener('click', async function() {
-          const gVal = (keyInput.value || '').trim();
-          const fVal = fhKeyInput ? (fhKeyInput.value || '').trim() : '';
-          const model = (modelSel && modelSel.value) || 'gemini-4-hydrogen';
+      if (modelSel) {
+        modelSel.addEventListener('change', async function() {
+          const curM = modelSel.value || '';
           if (window.pywebview && window.pywebview.api && window.pywebview.api.save_ai_config) {
-            const res = await window.pywebview.api.save_ai_config(gVal || null, model, fVal || null);
-            if (res && res.ok) {
-              keyInput.value = '';
-              if (fhKeyInput) fhKeyInput.value = '';
-              updateStatusUI(res.status || {});
-              if (settingsFb) {
-                settingsFb.className = 'ai-inline-feedback';
-                settingsFb.textContent = fVal
-                  ? 'Saved locally. Visit Holdings → Refresh live radar to pull Finnhub surprises & news.'
-                  : 'Saved locally on your machine (never stored in reports or GitHub).';
-              }
-              if (!aiChatHistory.length && !(Array.isArray(AI_INITIAL_CHAT) && AI_INITIAL_CHAT.length)) renderEmptyGreeting();
-            } else if (settingsFb) {
-              settingsFb.className = 'ai-inline-feedback is-error';
-              settingsFb.textContent = (res && res.error) || 'Could not save API keys.';
-            }
-          } else {
-            if (!gVal) {
-              if (settingsFb) {
-                settingsFb.className = 'ai-inline-feedback is-error';
-                settingsFb.textContent = 'Enter a Google AI Studio API key for this browser session.';
-              }
-              return;
-            }
-            aiSessionKey = gVal;
-            keyInput.value = '';
-            updateStatusUI({ configured: true, source: 'browser_session', finnhub_configured: fhConfigured });
-            if (settingsFb) {
-              settingsFb.className = 'ai-inline-feedback';
-              settingsFb.textContent = 'Key active for this browser session only (not saved to disk).';
-            }
-            if (!aiChatHistory.length) renderEmptyGreeting();
+            await window.pywebview.api.save_ai_config(
+              null,
+              activeProvider === 'gemini_api' ? curM : '',
+              null,
+              activeProvider,
+              activeProvider === 'agy' ? curM : ''
+            );
           }
-        });
-      }
-
-      if (clearKeyBtn) {
-        clearKeyBtn.addEventListener('click', async function() {
-          aiSessionKey = '';
-          if (keyInput) keyInput.value = '';
-          if (fhKeyInput) fhKeyInput.value = '';
-          if (window.pywebview && window.pywebview.api && window.pywebview.api.clear_ai_config) {
-            const res = await window.pywebview.api.clear_ai_config();
-            const st = (res && res.status) || {};
-            updateStatusUI(st);
-            if (settingsFb) {
-              settingsFb.className = 'ai-inline-feedback';
-              settingsFb.textContent = st.configured
-                ? 'Cleared saved UI keys (still reading keys from .env / environment).'
-                : 'Cleared saved API keys.';
-            }
-          } else {
-            updateStatusUI({ configured: false, source: 'none', finnhub_configured: false, finnhub_source: 'none' });
-            if (settingsFb) {
-              settingsFb.className = 'ai-inline-feedback';
-              settingsFb.textContent = 'Cleared browser session key.';
-            }
-          }
-        });
-      }
-
-      if (clearChatBtn) {
-        clearChatBtn.addEventListener('click', function() {
-          if (aiBusy) return;
-          aiChatHistory.length = 0;
-          renderEmptyGreeting();
-        });
-      }
-
-      if (langSel) {
-        langSel.addEventListener('change', function() {
-          renderStarterPrompts();
-          if (chatThread.querySelector('.ai-chat-empty')) renderEmptyGreeting();
         });
       }
 
@@ -6654,24 +7517,9 @@ _LIVE_SCRIPT = """
       }
     })();
 
-    // Company P&L interactive filters
-    document.querySelectorAll('[data-company-filter]').forEach(function(btn) {
-      btn.addEventListener('click', function() {
-        currentCompanyFilter = btn.getAttribute('data-company-filter') || 'all';
-        document.querySelectorAll('[data-company-filter]').forEach(function(b) {
-          b.classList.toggle('active', b === btn);
-        });
-        applyCompanyTableFilter();
-      });
-    });
-
-    const companySearchInput = document.getElementById('company-search-input');
-    if (companySearchInput) {
-      companySearchInput.addEventListener('input', function(e) {
-        currentCompanySearch = e.target.value || '';
-        applyCompanyTableFilter();
-      });
-    }
+__QUAL_SCRIPT__
+__DCF_SCRIPT__
+__COMPANY_ANALYSIS_SCRIPT__
 
     // Benchmark quick-toggle buttons
     document.querySelectorAll('[data-bench-trace]').forEach(bindBenchmarkToggleButton);
@@ -6751,7 +7599,7 @@ _LIVE_SCRIPT = """
     }
 
     setLiveButtonState();
-    setTimeout(function() { tick(); }, 1500);
+    setTimeout(function() { tick(); }, 300);
     setInterval(function() { tick(); }, POLL_INTERVAL_MS);
     document.addEventListener('visibilitychange', function() { if (!document.hidden) tick(); });
     window.addEventListener('pywebviewready', function() { setLiveButtonState(); tick(); });
@@ -6761,7 +7609,10 @@ _LIVE_SCRIPT = """
 """
 
 
-def render_html_report(data: ReportData) -> str:
+def render_html_report(data: ReportData, *, language: str = "en", theme: str = "light") -> str:
+    lang = normalize_language(language)
+    theme_val = normalize_theme(theme)
+    t = lambda k: html_lib.escape(tr(lang, k))  # noqa: E731
     now_ts = _now_warsaw()
     tz_abbr = now_ts.tzname() or "CET"
     generated = f"{now_ts.strftime('%Y-%m-%d %H:%M:%S')} {tz_abbr}"
@@ -6862,11 +7713,15 @@ def render_html_report(data: ReportData) -> str:
     portfolio_opt_items = [(sym, f"Portfolio holding {sym}") for sym in portfolio_syms]
     preset_select_html = (
         "<select id='preset-bench-select' class='preset-select' aria-label='Choose an instrument'>"
-        "<option value=''>Choose an index, ETF, or stock...</option>"
-        + (_optgroup_html("Your portfolio", portfolio_opt_items) if portfolio_opt_items else "")
-        + _optgroup_html("Market indices", catalog_indices)
-        + _optgroup_html("ETFs, bonds, commodities and crypto", catalog_etfs_commodities)
-        + _optgroup_html("Popular stocks (US / Europe / Warsaw)", catalog_stocks)
+        f"<option value=''>{t('bench_choose')}</option>"
+        + (
+            _optgroup_html(tr(lang, "bench_grp_portfolio"), portfolio_opt_items)
+            if portfolio_opt_items
+            else ""
+        )
+        + _optgroup_html(tr(lang, "bench_grp_indices"), catalog_indices)
+        + _optgroup_html(tr(lang, "bench_grp_etfs"), catalog_etfs_commodities)
+        + _optgroup_html(tr(lang, "bench_grp_stocks"), catalog_stocks)
         + "</select>"
     )
 
@@ -6876,32 +7731,32 @@ def render_html_report(data: ReportData) -> str:
         for c in ("pln", "usd", "eur")
     )
 
-    # Panel 1: Overview with alpha, beta, win rate, profit factor, and interactive KPI definitions.
+    # Panel 1: Overview with FX & income stat, risk drawer, and interactive KPI definitions.
     panel_overview = (
-        "<section id='overview' class='tab-panel active' role='tabpanel'>"
+        "<section id='overview' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='overview-kpis'>"
-        "<h2>Portfolio overview</h2>"
-        f"<div id='live-kpi'>{_kpi_section(data)}</div>"
+        f"<h2>{t('h_overview')}</h2>"
+        f"<div id='live-kpi'>{_kpi_section(data, lang=lang)}</div>"
         "</div>"
         "<div class='panel-block' id='nav-history'>"
-        f"{_chart(plot_nav_with_deposits(data.nav, data.currency), plot_id='chart-nav')}"
+        f"{_chart(plot_nav_with_deposits(data.nav, data.currency), plot_id='chart-nav', lang=lang)}"
         "</div>"
         "<div class='panel-block' id='risk-monthly'>"
-        "<h2>Risk &amp; monthly returns</h2>"
-        f"<div id='live-risk'>{_risk_cards_html(data.risk, data.trade_stats)}</div>"
-        f"{_chart(plot_monthly_returns_heatmap(data.twr_returns, data.currency), plot_id='chart-monthly')}"
+        f"<h2>{t('h_risk_monthly')}</h2>"
+        f"<div id='live-risk'>{_risk_cards_html(data.risk, data.trade_stats, lang=lang)}</div>"
+        f"{_chart(plot_monthly_returns_heatmap(data.twr_returns, data.currency), plot_id='chart-monthly', lang=lang)}"
         "</div>"
         "</section>"
     )
 
     # Panel 2: Deposit Analytics & Monthly Cash Contributions
-    panel_deposits = _deposits_section_html(data)
+    panel_deposits = _deposits_section_html(data, lang=lang)
 
     # Panel 3: Benchmarks (default 4 indices + single clean selector & custom search)
     panel_benchmarks = (
         "<section id='benchmarks' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block'>"
-        "<h2>Benchmarks</h2>"
+        f"<h2>{t('h_benchmarks')}</h2>"
         "<div class='interactive-toolbar'>"
         "<div class='filter-group' id='bench-toggle-group'>"
         f"{bench_buttons}"
@@ -6909,67 +7764,55 @@ def render_html_report(data: ReportData) -> str:
         "<div class='custom-bench-form'>"
         f"{preset_select_html}"
         "<input type='text' id='custom-bench-input' list='custom-bench-list' class='search-input' "
-        "placeholder='Ticker (e.g. AAPL, SMH, XTB.WA)...'>"
+        f"placeholder='{t('bench_placeholder')}'>"
         f"<datalist id='custom-bench-list'>{datalist_html}</datalist>"
-        "<button type='button' id='custom-bench-add-btn' class='bench-add-btn'>+ Add</button>"
-        "<button type='button' id='export-bench-csv' class='filter-btn'>Export CSV</button>"
+        f"<button type='button' id='custom-bench-add-btn' class='bench-add-btn'>{t('bench_add')}</button>"
+        f"<button type='button' id='export-bench-csv' class='filter-btn'>{t('export_csv')}</button>"
         "<span id='custom-bench-feedback' class='bench-feedback' role='status' aria-live='polite'></span>"
         "</div>"
         "</div>"
-        f"<div id='benchmark-chart-box'>{_chart(benchmark_fig, plot_id='chart-benchmark')}</div>"
+        f"<div id='benchmark-chart-box'>{_chart(benchmark_fig, plot_id='chart-benchmark', lang=lang)}</div>"
         "</div>"
         "</section>"
     )
 
-    # Panel 3: Holdings (Portfolio Allocation with amounts & %, Earnings & Revisions Radar, Company P&L)
+    # Panel 4: Holdings (Portfolio Allocation with amounts & %, Earnings & Revisions Radar, Company P&L chart)
     holdings_struct = build_holdings_structure_data(data)
     panel_holdings = (
         "<section id='holdings' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block holdings-structure-panel' id='holdings-structure-panel'>"
-        "<h2>Portfolio allocation</h2>"
-        f"<div id='live-holdings-structure'>{_holdings_structure_html(holdings_struct)}</div>"
+        f"<h2>{t('h_allocation')}</h2>"
+        f"<div id='live-holdings-structure'>{_holdings_structure_html(holdings_struct, lang=lang)}</div>"
         "</div>"
-        f"{_holdings_radar_panel_html()}"
+        f"{_holdings_radar_panel_html(lang=lang)}"
         "<div class='panel-block' id='holdings-pnl-panel'>"
-        "<h2>Company P&amp;L</h2>"
-        f"{_chart(plot_company_pnl(data.company_pnl, data.currency), plot_id='chart-pnl')}"
-        "<div class='interactive-toolbar'>"
-        "<div class='filter-group'>"
-        "<button type='button' class='filter-btn active' data-company-filter='all'>All</button>"
-        "<button type='button' class='filter-btn' data-company-filter='gain'>Profitable</button>"
-        "<button type='button' class='filter-btn' data-company-filter='loss'>Loss</button>"
-        "<button type='button' class='filter-btn' data-company-filter='open'>Open</button>"
-        "<button type='button' class='filter-btn' data-company-filter='closed'>Closed</button>"
-        "</div>"
-        "<input type='search' id='company-search-input' class='search-input' placeholder='Search ticker...'>"
-        "</div>"
-        f"<div id='live-company-pnl'>{_table_html(format_company_pnl_table(data.company_pnl, data.currency))}</div>"
+        f"<h2>{t('h_company_pnl')}</h2>"
+        f"{_chart(plot_company_pnl(data.company_pnl, data.currency), plot_id='chart-pnl', lang=lang)}"
         "</div>"
         "</section>"
     )
 
-    # Panel 4: FX, costs and income (FX conversion stats + FX attribution + Dividends & Interest)
-    panel_costs = (
-        "<section id='costs' class='tab-panel' role='tabpanel'>"
-        "<div class='panel-block'>"
-        "<h2>FX conversion costs</h2>"
-        f"<div id='live-conversion'>{_conversion_summary_section(data.conversion_stats, data.conversion_losses)}</div>"
-        "</div>"
-        "<div class='panel-block'>"
-        "<h2>Return attribution</h2>"
-        f"<div id='live-attribution'>{_attribution_section(data.attribution)}</div>"
-        "</div>"
-        "<div class='panel-block'>"
-        "<h2>Dividends &amp; interest</h2>"
-        f"<div id='live-income'>{_income_table(data.income)}</div>"
-        "</div>"
-        "</section>"
+    # Panel 5: Polish PIT-38 Tax Settlement (Clean 3-stat architectural layout)
+    panel_pit38 = _pit38_section_html(data, lang=lang)
+
+    # Panel 6: Unified Company Analysis ('Analiza spółek') -> 2 Split Tiles (Soft Analysis + Intrinsic Value DCF)
+    dcf_catalog = build_initial_dcf_catalog(
+        data.positions,
+        is_demo=data.is_demo,
+        preloaded_fundamentals=data.dcf_fundamentals,
+        language=lang,
     )
+    panel_dcf = render_dcf_section_html(dcf_catalog, language=lang)
 
-    # Panel 6: Polish PIT-38 Tax Settlement
-    panel_pit38 = _pit38_section_html(data)
+    qual_catalog = build_initial_qualitative_catalog(
+        data.positions,
+        is_demo=data.is_demo,
+        preloaded_evidence=data.qual_evidence,
+    )
+    panel_qual = render_qualitative_section_html(qual_catalog, language=lang)
+    panel_analysis = build_company_analysis_panel(panel_qual, panel_dcf, language=lang)
 
-    # Panel 7: Portfolio AI Insights (Clean BYOK Financial Advisor Chat Studio)
+    # Panel 8: Portfolio AI Insights (Streamlined Financial Advisor Chat Studio)
     radar_data = data.radar
     if radar_data is None and data.is_demo:
         radar_data = build_demo_radar(data.positions, currency=data.currency)
@@ -6982,6 +7825,10 @@ def render_html_report(data: ReportData) -> str:
             "finnhub_source": "demo",
             "model": DEFAULT_GEMINI_MODEL,
             "models": list(AVAILABLE_GEMINI_MODELS),
+            "provider": "agy",
+            "agy_available": False,
+            "agy_model": DEFAULT_AGY_MODEL,
+            "agy_models": list(FALLBACK_AGY_MODELS),
         }
         ai_initial_chat: list[dict[str, str]] = build_demo_chat_sample(ai_context)
     else:
@@ -6991,51 +7838,85 @@ def render_html_report(data: ReportData) -> str:
             if isinstance(data.ai_analysis, dict)
             else []
         )
-    panel_ai = _ai_section_html(data, ai_status)
+    panel_ai = _ai_section_html(data, ai_status, lang=lang)
 
     open_cnt = int(holdings_struct.get("open_positions_count") or 0)
-    dep_cnt = len(_ensure_deposit_ops(data))
-    pit_years_cnt = len(_ensure_pit38(data).by_year)
+    dep_ops_df = _ensure_deposit_ops(data)
+    dep_cnt = len(dep_ops_df)
+    dep_total = float(dep_ops_df["amount"].sum()) if not dep_ops_df.empty else 0.0
+    pit_obj = _ensure_pit38(data)
+    pit_years_cnt = len(pit_obj.by_year)
+    pit_payload = pit_obj.to_payload()
+    if pit_obj.latest_year is not None and str(pit_obj.latest_year) in pit_payload["by_year"]:
+        pit_cur_sum = pit_payload["by_year"][str(pit_obj.latest_year)]
+    else:
+        pit_cur_sum = pit_payload["all_years_summary"]
+    pit_latest_tax = float(pit_cur_sum.get("total_tax_due_pln", 0.0) or 0.0)
+    curr_u = data.currency.upper()
+    monitored_syms: set[str] = set()
+    for _e in list(qual_catalog.get("saved_archive") or []) + list(
+        dcf_catalog.get("saved_archive") or []
+    ):
+        if isinstance(_e, dict) and _e.get("symbol"):
+            monitored_syms.add(str(_e["symbol"]).upper())
+    mon_cnt = len(monitored_syms)
+    tile_stats: dict[str, str] = {
+        "overview": f"{_fmt_num(data.measures.final_value, 0)} {curr_u}",
+        "deposits": f"{_fmt_num(dep_total, 0)} {curr_u}",
+        "benchmarks": "4+",
+        "holdings": f"{open_cnt}",
+        "pit38": f"{_fmt_num(pit_latest_tax, 2)} PLN",
+        "analysis": (
+            f"{mon_cnt} zapisanych"
+            if (lang == "pl" and mon_cnt)
+            else (f"{mon_cnt} saved" if mon_cnt else "DCF · 25")
+        ),
+        "ai": "AI Chat",
+    }
     nav_previews: dict[str, dict[str, str]] = {
         "overview": {
             "stat": f"{data.measures.period_days}d",
-            "hint": "NAV · Risk\nMonthly TWR",
+            "hint": "NAV · FX\nRyzyko" if lang == "pl" else "NAV · FX\nRisk · TWR",
             "accent": "#4f46e5",
             "bg": "#eef2ff",
         },
         "deposits": {
             "stat": f"{dep_cnt} ops",
-            "hint": "Deposits\nTop months",
+            "hint": "Wpłaty\nTop mies." if lang == "pl" else "Deposits\nTop months",
             "accent": "#059669",
             "bg": "#ecfdf5",
         },
         "benchmarks": {
             "stat": "4+ idx",
-            "hint": "S&P · NQ\nCustom vs",
+            "hint": "S&P · NQ\nPorównanie" if lang == "pl" else "S&P · NQ\nCustom vs",
             "accent": "#0284c7",
             "bg": "#e0f2fe",
         },
         "holdings": {
-            "stat": f"{open_cnt} open",
-            "hint": "Weights\nRadar · P&L",
+            "stat": f"{open_cnt} otw." if lang == "pl" else f"{open_cnt} open",
+            "hint": "Alokacja\nRadar · P&L" if lang == "pl" else "Weights\nRadar · P&L",
             "accent": "#d97706",
             "bg": "#fef3c7",
         },
-        "costs": {
-            "stat": "FX · Div",
-            "hint": "Fees · Gain\nIncome",
-            "accent": "#0d9488",
-            "bg": "#ccfbf1",
-        },
         "pit38": {
-            "stat": f"{pit_years_cnt} yrs" if pit_years_cnt else "FIFO",
-            "hint": "PIT-38\nTax · WHT",
+            "stat": f"{pit_years_cnt} lat"
+            if (lang == "pl" and pit_years_cnt)
+            else (f"{pit_years_cnt} yrs" if pit_years_cnt else "FIFO"),
+            "hint": "PIT-38\nPodatek" if lang == "pl" else "PIT-38\nTax · WHT",
             "accent": "#e11d48",
             "bg": "#ffe4e6",
         },
+        "analysis": {
+            "stat": "DCF · 25",
+            "hint": "Analiza miękka\nDCF · Monitoring"
+            if lang == "pl"
+            else "Soft Analysis\nDCF · Monitor",
+            "accent": "#0891b2",
+            "bg": "#ecfeff",
+        },
         "ai": {
-            "stat": "Gemini",
-            "hint": "AI Chat\nNews · Ideas",
+            "stat": "AI",
+            "hint": "Doradca\nCzat AI" if lang == "pl" else "AI Chat\nNews · Ideas",
             "accent": "#7c3aed",
             "bg": "#f5f3ff",
         },
@@ -7045,6 +7926,9 @@ def render_html_report(data: ReportData) -> str:
     live_script = (
         _LIVE_SCRIPT.replace("__CURRENCY_JSON__", json.dumps(data.currency))
         .replace("__DEMO_JSON__", json.dumps(data.is_demo))
+        .replace("__LANG_JSON__", json.dumps(lang))
+        .replace("__THEME_JSON__", json.dumps(theme_val))
+        .replace("__I18N_JSON__", json.dumps(i18n_bundle()).replace("<", "\\u003c"))
         .replace("__CUSTOM_BENCHMARKS_JSON__", json.dumps(data.custom_benchmarks))
         .replace(
             "__METRIC_DEFINITIONS_JSON__",
@@ -7063,6 +7947,11 @@ def render_html_report(data: ReportData) -> str:
             "__ADVISOR_PROMPT_JSON__", json.dumps(ADVISOR_SYSTEM_PROMPT).replace("<", "\\u003c")
         )
         .replace("__AI_RADAR_JSON__", json.dumps(radar_data or {}).replace("<", "\\u003c"))
+        .replace("__DCF_DATA_JSON__", json.dumps(dcf_catalog).replace("<", "\\u003c"))
+        .replace("__QUAL_DATA_JSON__", json.dumps(qual_catalog).replace("<", "\\u003c"))
+        .replace("__QUAL_SCRIPT__", QUAL_SCRIPT)
+        .replace("__DCF_SCRIPT__", DCF_SCRIPT)
+        .replace("__COMPANY_ANALYSIS_SCRIPT__", COMPANY_ANALYSIS_SCRIPT)
         .replace("__NAV_PREVIEWS_JSON__", json.dumps(nav_previews).replace("<", "\\u003c"))
     )
 
@@ -7071,9 +7960,10 @@ def render_html_report(data: ReportData) -> str:
         if data.is_demo
         else "Prices: Yahoo Finance. FX: NBP Table A with Yahoo fallback. Quotes may be delayed."
     )
+    theme_icon = "☀️" if theme_val == "dark" else "🌙"
 
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{lang}" data-theme="{theme_val}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7095,9 +7985,9 @@ window.MathJax = {{
 }};
 </script>
 <script>{_mathjax_bundle()}</script>
-<style>{_CSS}{_DESIGN_CSS}</style>
+<style>{_CSS}{_DESIGN_CSS}{DCF_CSS}{QUAL_CSS}{COMPANY_ANALYSIS_CSS}{_DARK_CSS}</style>
 </head>
-<body>
+<body class="hub-mode">
 <div class="container">
 <header class="hero">
   <div class="hero-title-group">
@@ -7111,67 +8001,80 @@ window.MathJax = {{
       <h1>Stock Portfolio Tracker</h1>
     </div>
     <div class="hero-meta">
-      <span>Accounts: <b>{account_ids}</b></span>
+      <span>{t("accounts")} <b>{account_ids}</b></span>
       <span class="meta-sep" aria-hidden="true">·</span>
-      <span>As of: <b id="live-as-of">{as_of_with_time}</b></span>
+      <span>{t("as_of")} <b id="live-as-of">{as_of_with_time}</b></span>
       <span class="meta-sep" aria-hidden="true">·</span>
-      <span>Period: <b id="live-period-days">{data.measures.period_days} days</b></span>
+      <span>{t("period")} <b id="live-period-days">{data.measures.period_days} {t("days")}</b></span>
     </div>
   </div>
   <div class="hero-actions">
     <div class="currency-switcher" role="group" aria-label="Report currency">
-      <span class="currency-switch-label">Currency</span>
+      <span class="currency-switch-label">{t("currency")}</span>
       {curr_buttons_html}
     </div>
+    <button type="button" class="theme-toggle-btn" id="theme-toggle-btn" title="Toggle dark / light mode" aria-label="Toggle dark mode">
+      <span id="theme-toggle-icon" aria-hidden="true">{theme_icon}</span>
+    </button>
     <button type="button" class="live-trigger is-on" id="live-market-badge" title="Toggle 5-second live polling. Provider quotes may be delayed.">
       <span class="live-dot on" id="live-dot"></span>
-      <span id="live-status-text">Live updates: ON</span>
+      <span id="live-status-text">{t("live_on")}</span>
     </button>
     <button type="button" class="about-trigger" id="about-report-btn" aria-haspopup="dialog" aria-expanded="false" title="Report metadata, data sources, and disclaimer">
-      About
+      {t("about")}
     </button>
   </div>
 </header>
 
 <div class="section-switcher-wrap">
+  <button type="button" class="hub-home-btn" id="btn-hub-home" title="{t("hub")}">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+    <span>{t("hub")}</span>
+  </button>
   <div class="nav-clouds" role="tablist" aria-label="Report sections">
-    <button type="button" class="nav-cloud active" data-target="overview" role="tab" aria-selected="true">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-      <span class="cloud-title">Overview</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:0" data-target="overview" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span></span>
+      <span class="cloud-title">{t("mod_overview")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["overview"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud" data-target="deposits" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M4 19h16"/></svg>
-      <span class="cloud-title">Deposits</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:1" data-target="deposits" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M4 19h16"/></svg></span></span>
+      <span class="cloud-title">{t("mod_deposits")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["deposits"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud" data-target="benchmarks" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="16 7 21 7 21 12"/></svg>
-      <span class="cloud-title">Benchmarks</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:2" data-target="benchmarks" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="16 7 21 7 21 12"/></svg></span></span>
+      <span class="cloud-title">{t("mod_benchmarks")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["benchmarks"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud" data-target="holdings" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
-      <span class="cloud-title">Holdings</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:3" data-target="holdings" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg></span></span>
+      <span class="cloud-title">{t("mod_holdings")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["holdings"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud" data-target="costs" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.9 0-3.2 1-3.2 2.3 0 1.4 1.3 1.9 3.2 2.3 1.9.4 3.2 1 3.2 2.4 0 1.4-1.4 2.5-3.4 2.5-1.5 0-2.7-.6-3.3-1.6"/><path d="M12 6.5v11"/></svg>
-      <span class="cloud-title">FX, costs &amp; income</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:4" data-target="pit38" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span></span>
+      <span class="cloud-title">{t("mod_pit38")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["pit38"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud" data-target="pit38" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
-      <span class="cloud-title">PIT-38</span>
+    <button type="button" class="nav-cloud" style="--tile-idx:5" data-target="analysis" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><path d="M8 11l2 2 4-4"/></svg></span><span class="nav-pill-tag is-analysis">DCF · 25</span></span>
+      <span class="cloud-title">{t("mod_analysis")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["analysis"])}</span></span>
     </button>
 
-    <button type="button" class="nav-cloud nav-ai" data-target="ai" role="tab" aria-selected="false">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg>
-      <span class="cloud-title">Portfolio AI Insights</span>
-      <span class="nav-pill-tag">AI</span>
+    <button type="button" class="nav-cloud nav-ai" style="--tile-idx:6" data-target="ai" role="tab" aria-selected="false">
+      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg></span><span class="nav-pill-tag">AI</span></span>
+      <span class="cloud-title">{t("mod_ai")}</span>
+      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["ai"])}</span></span>
     </button>
   </div>
-  <button type="button" class="view-mode-btn" id="btn-show-all">Show all sections</button>
+  <button type="button" class="view-mode-btn" id="btn-show-all">{t("show_all")}</button>
   <div id="nav-hover-preview" class="nav-hover-preview" role="tooltip" hidden aria-hidden="true"></div>
 </div>
 
@@ -7179,10 +8082,10 @@ window.MathJax = {{
 {panel_deposits}
 {panel_benchmarks}
 {panel_holdings}
-{panel_costs}
 {panel_pit38}
+{panel_analysis}
 {panel_ai}
-{_metric_popover_html(generated, data_notice)}
+{_metric_popover_html(generated, data_notice, lang=lang)}
 </div>
 {live_script}
 </body>
@@ -7204,6 +8107,8 @@ def generate_report(
     market_data: MarketData | None = None,
     include_ai: bool = False,
     ai_model: str | None = None,
+    language: str = "en",
+    theme: str = "light",
 ) -> Path:
     """Load XTB CSV exports, compute all analytics and write output/report.html."""
     data_dir = Path(data_dir)
@@ -7253,5 +8158,8 @@ def generate_report(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "report.html"
-    report_path.write_text(render_html_report(data), encoding="utf-8")
+    report_path.write_text(
+        render_html_report(data, language=language, theme=theme),
+        encoding="utf-8",
+    )
     return report_path

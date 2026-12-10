@@ -26,3 +26,10 @@ packaging/*.pkg
 packaging/warn-*.txt
 packaging/xref-*.html
 *.lnk
+cache/
+ui_prefs.json
+ai_config.json
+qualitative_scores.json
+dcf_saved_analyses.json
+company_watchlist.json
+company_domains.json

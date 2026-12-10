@@ -10,12 +10,24 @@ are always fetched.
 from __future__ import annotations
 
 import argparse
+import html as html_lib
+import json
 import re
 import sys
 import threading
 import uuid
 from pathlib import Path
 
+from stock_portfolio_tracker.i18n import (
+    clear_last_zip,
+    get_valid_last_zip,
+    i18n_bundle,
+    load_ui_prefs,
+    normalize_language,
+    normalize_theme,
+    record_last_zip,
+    save_ui_prefs,
+)
 from stock_portfolio_tracker.paths import (
     app_writable_root,
     asset_path,
@@ -90,124 +102,277 @@ def _prepare_webview():
 
 
 _DESKTOP_START_HTML = """<!DOCTYPE html>
-<html lang="en">
+<html lang="__INIT_LANG__" data-theme="__INIT_THEME__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stock Portfolio Tracker</title>
 <style>
+  :root {
+    --st-bg: #eef3fb;
+    --st-fg: #0f172a;
+    --st-muted: #64748b;
+    --st-card: rgba(255, 255, 255, 0.92);
+    --st-card-hover: #ffffff;
+    --st-card-border: rgba(15, 23, 42, 0.09);
+    --st-dash: rgba(79, 70, 229, 0.30);
+    --st-chip-bg: rgba(255, 255, 255, 0.86);
+    --st-chip-border: rgba(15, 23, 42, 0.07);
+    --st-icon-bg: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
+    --st-ctrl-bg: rgba(255, 255, 255, 0.92);
+    --st-dot: rgba(79, 70, 229, 0.11);
+    --st-recent-bg: rgba(255, 255, 255, 0.92);
+  }
+  html[data-theme="dark"] {
+    --st-bg: #0b1120;
+    --st-fg: #f1f5f9;
+    --st-muted: #94a3b8;
+    --st-card: rgba(19, 28, 49, 0.92);
+    --st-card-hover: #18233c;
+    --st-card-border: rgba(148, 163, 184, 0.16);
+    --st-dash: rgba(129, 140, 248, 0.42);
+    --st-chip-bg: rgba(22, 33, 56, 0.85);
+    --st-chip-border: rgba(148, 163, 184, 0.15);
+    --st-icon-bg: linear-gradient(135deg, rgba(79, 70, 229, 0.25) 0%, rgba(16, 185, 129, 0.2) 100%);
+    --st-ctrl-bg: rgba(19, 28, 49, 0.92);
+    --st-dot: rgba(129, 140, 248, 0.14);
+    --st-recent-bg: rgba(19, 28, 49, 0.92);
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
-    background:
-      radial-gradient(ellipse 68% 48% at 15% 0%, rgba(99, 102, 241, 0.16) 0%, transparent 58%),
-      radial-gradient(ellipse 60% 44% at 88% 8%, rgba(16, 185, 129, 0.15) 0%, transparent 56%),
-      radial-gradient(ellipse 52% 40% at 50% 100%, rgba(236, 72, 153, 0.1) 0%, transparent 56%),
-      #f4f7fc;
-    color: #0f172a;
+    overflow: hidden;
+    background: var(--st-bg);
+    color: var(--st-fg);
     font-family: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
+
+  /* Zero-blur GPU-friendly ambient stage (60-120fps on WebView2) */
+  .bg-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background:
+      radial-gradient(circle 540px at 14% 12%, rgba(99, 102, 241, 0.22) 0%, transparent 72%),
+      radial-gradient(circle 520px at 88% 16%, rgba(16, 185, 129, 0.20) 0%, transparent 72%),
+      radial-gradient(circle 480px at 50% 96%, rgba(219, 39, 119, 0.16) 0%, transparent 72%),
+      var(--st-bg);
+  }
+  html[data-theme="dark"] .bg-stage {
+    background:
+      radial-gradient(circle 560px at 14% 12%, rgba(99, 102, 241, 0.28) 0%, transparent 72%),
+      radial-gradient(circle 520px at 88% 16%, rgba(16, 185, 129, 0.22) 0%, transparent 72%),
+      radial-gradient(circle 500px at 50% 96%, rgba(219, 39, 119, 0.18) 0%, transparent 72%),
+      #0b1120;
+  }
+  .bg-grid {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--st-dot) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  /* Pure translate3d drifting marquee lanes (zero backdrop-filter cost) */
+  .bg-marquee-layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 72px 0 30px;
+    pointer-events: none;
+  }
+  .marquee-lane {
+    display: flex;
+    width: max-content;
+    gap: 14px;
+    will-change: transform;
+  }
+  .marquee-lane.is-top { animation: marqueeLeft 42s linear infinite; opacity: 0.82; }
+  .marquee-lane.is-bot { animation: marqueeRight 38s linear infinite; opacity: 0.85; }
+  @keyframes marqueeLeft {
+    from { transform: translate3d(0, 0, 0); }
+    to { transform: translate3d(-50%, 0, 0); }
+  }
+  @keyframes marqueeRight {
+    from { transform: translate3d(-50%, 0, 0); }
+    to { transform: translate3d(0, 0, 0); }
+  }
+  .float-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background: var(--st-chip-bg);
+    border: 1px solid var(--st-chip-border);
+    box-shadow: 0 4px 12px -8px rgba(15, 23, 42, 0.14);
+    white-space: nowrap;
+  }
+  .float-chip::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .fc-indigo { color: #4f46e5; }
+  .fc-emerald { color: #059669; }
+  .fc-rose { color: #e11d48; }
+  .fc-violet { color: #7c3aed; }
+  .fc-sky { color: #0284c7; }
+  .fc-amber { color: #d97706; }
+  .fc-pink { color: #db2777; }
+  html[data-theme="dark"] .fc-indigo { color: #818cf8; }
+  html[data-theme="dark"] .fc-emerald { color: #34d399; }
+  html[data-theme="dark"] .fc-rose { color: #fb7185; }
+  html[data-theme="dark"] .fc-violet { color: #a78bfa; }
+  html[data-theme="dark"] .fc-sky { color: #38bdf8; }
+  html[data-theme="dark"] .fc-amber { color: #fbbf24; }
+  html[data-theme="dark"] .fc-pink { color: #f472b6; }
+
+  /* Top-right Language & Theme Controls */
+  .start-topbar {
+    position: fixed;
+    top: 18px;
+    right: 22px;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .start-seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--st-ctrl-bg);
+    border: 1px solid var(--st-card-border);
+    border-radius: 11px;
+    padding: 3px;
+    gap: 2px;
+    box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.18);
+  }
+  .start-seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--st-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 750;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .start-seg-btn:hover { color: var(--st-fg); }
+  .start-seg-btn.active {
+    background: linear-gradient(135deg, #4f46e5, #6366f1);
+    color: #ffffff;
+  }
+  .start-theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--st-ctrl-bg);
+    border: 1px solid var(--st-card-border);
+    color: var(--st-fg);
+    border-radius: 11px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.18);
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .start-theme-btn:hover { transform: translateY(-1px); border-color: #6366f1; }
+
   .start-screen {
+    position: relative;
+    z-index: 2;
     min-height: 100vh;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 36px 24px;
+    padding: 32px 24px;
   }
   .upload-card {
     width: 100%;
-    max-width: 580px;
+    max-width: 520px;
     text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
   }
   .brand-badge {
-    width: 56px;
-    height: 56px;
-    border-radius: 16px;
+    width: 58px;
+    height: 58px;
+    border-radius: 17px;
     background: linear-gradient(135deg, #4f46e5 0%, #0284c7 52%, #059669 100%);
-    box-shadow: 0 14px 28px -10px rgba(79, 70, 229, 0.5);
+    box-shadow: 0 14px 28px -10px rgba(79, 70, 229, 0.52);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     color: #ffffff;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
   .upload-title {
-    margin: 0 0 8px;
+    margin: 0 0 24px;
     font-size: 30px;
-    font-weight: 750;
+    font-weight: 800;
     letter-spacing: -0.03em;
-    color: #0f172a;
-  }
-  .upload-subtitle {
-    margin: 0 0 26px;
-    font-size: 14.5px;
-    color: #475569;
-    line-height: 1.5;
+    color: var(--st-fg);
   }
   .dropzone {
     width: 100%;
-    background: rgba(255, 255, 255, 0.95);
-    border: 2px dashed rgba(79, 70, 229, 0.3);
-    border-radius: 22px;
-    padding: 44px 32px;
+    background: var(--st-card);
+    border: 1.5px solid var(--st-card-border);
+    outline: 2px dashed var(--st-dash);
+    outline-offset: -10px;
+    border-radius: 24px;
+    padding: 44px 28px 40px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 24px 48px -22px rgba(79, 70, 229, 0.18);
-    transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    box-shadow: 0 20px 44px -22px rgba(79, 70, 229, 0.24);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), outline-color 0.16s ease, background-color 0.16s ease;
   }
   .dropzone:hover,
   .dropzone.drag-active {
-    border-color: #4f46e5;
-    background:
-      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(99, 102, 241, 0.09) 0%, transparent 70%),
-      #ffffff;
-    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14), 0 26px 50px -20px rgba(79, 70, 229, 0.26);
+    outline-color: #6366f1;
+    background: var(--st-card-hover);
     transform: translateY(-2px);
   }
   .dropzone-icon-wrap {
-    width: 56px;
-    height: 56px;
-    border-radius: 15px;
-    background: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
-    border: 1px solid rgba(79, 70, 229, 0.22);
+    width: 60px;
+    height: 60px;
+    border-radius: 17px;
+    background: var(--st-icon-bg);
+    border: 1px solid rgba(99, 102, 241, 0.22);
     display: flex;
     align-items: center;
     justify-content: center;
     margin-bottom: 16px;
-    transition: transform 0.2s ease, background 0.2s ease;
   }
-  .dropzone-icon {
-    width: 28px;
-    height: 28px;
-    color: #4f46e5;
-  }
-  .dropzone:hover .dropzone-icon-wrap,
-  .dropzone.drag-active .dropzone-icon-wrap {
-    transform: translateY(-2px);
-    background: linear-gradient(135deg, #e0e7ff 0%, #d1fae5 100%);
-  }
+  .dropzone-icon { width: 28px; height: 28px; color: #6366f1; }
   .dropzone-heading {
-    margin: 0 0 6px;
-    font-size: 18px;
-    font-weight: 700;
-    letter-spacing: -0.015em;
-    color: #0f172a;
-  }
-  .dropzone-hint {
-    margin: 0 0 22px;
-    font-size: 13.5px;
-    color: #64748b;
+    margin: 0 0 20px;
+    font-size: 19px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+    color: var(--st-fg);
   }
   .dropzone-btn {
     display: inline-flex;
@@ -216,57 +381,107 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
     color: #ffffff;
     border: none;
-    border-radius: 11px;
-    padding: 11px 26px;
-    font-size: 13.5px;
+    border-radius: 12px;
+    padding: 11px 28px;
+    font-size: 14px;
     font-weight: 700;
     font-family: inherit;
     cursor: pointer;
-    box-shadow: 0 10px 22px -8px rgba(124, 58, 237, 0.55);
-    transition: filter 0.18s ease, transform 0.18s ease;
+    box-shadow: 0 10px 24px -8px rgba(124, 58, 237, 0.55);
+    transition: transform 0.15s ease, filter 0.15s ease;
   }
-  .dropzone-btn:hover {
-    filter: brightness(1.07);
-    transform: translateY(-1px);
-  }
-  .feature-pills {
+  .dropzone-btn:hover { filter: brightness(1.07); transform: translateY(-1px); }
+
+  /* Recent ZIP Quick-Open Card */
+  .recent-file-bar {
+    width: 100%;
+    margin-top: 16px;
+    padding: 11px 14px;
+    border-radius: 15px;
+    background: var(--st-recent-bg);
+    border: 1px solid var(--st-card-border);
+    box-shadow: 0 10px 24px -16px rgba(15, 23, 42, 0.22);
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: left;
+  }
+  .recent-file-bar[hidden] { display: none !important; }
+  .recent-file-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .recent-file-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: rgba(79, 70, 229, 0.12);
+    color: #6366f1;
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
-    gap: 8px;
-    margin-top: 22px;
+    flex-shrink: 0;
   }
-  .feature-pill {
-    font-size: 12px;
-    font-weight: 650;
-    color: #334155;
-    background: #ffffff;
-    border: 1px solid rgba(15, 23, 42, 0.1);
-    border-radius: 999px;
-    padding: 5px 13px;
-    box-shadow: 0 2px 6px -3px rgba(15, 23, 42, 0.08);
+  .recent-file-meta { min-width: 0; }
+  .recent-file-kicker {
+    font-size: 10.5px;
+    font-weight: 750;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--st-muted);
   }
-  .feature-pill:nth-child(1) { color: #3730a3; background: #eef2ff; border-color: #c7d2fe; }
-  .feature-pill:nth-child(2) { color: #065f46; background: #ecfdf5; border-color: #a7f3d0; }
-  .feature-pill:nth-child(3) { color: #9f1239; background: #fff1f2; border-color: #fecdd3; }
-  .feature-pill:nth-child(4) { color: #6d28d9; background: #f5f3ff; border-color: #ddd6fe; }
-  .feature-pill:nth-child(5) { color: #075985; background: #f0f9ff; border-color: #bae6fd; }
+  .recent-file-name {
+    font-size: 13.5px;
+    font-weight: 750;
+    color: var(--st-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .recent-file-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .recent-open-btn {
+    border: none;
+    border-radius: 9px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 750;
+    font-family: inherit;
+    background: linear-gradient(135deg, #059669, #0d9488);
+    color: #ffffff;
+    cursor: pointer;
+    transition: transform 0.15s ease, filter 0.15s ease;
+  }
+  .recent-open-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .recent-clear-btn {
+    border: 1px solid var(--st-card-border);
+    background: transparent;
+    color: var(--st-muted);
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .recent-clear-btn:hover { color: #e11d48; border-color: rgba(225, 29, 72, 0.35); }
+
   .progress-wrap {
     width: 100%;
-    margin-top: 22px;
+    margin-top: 18px;
     display: none;
     flex-direction: column;
     align-items: center;
     gap: 10px;
   }
-  .progress-wrap.active {
-    display: flex;
-  }
+  .progress-wrap.active { display: flex; }
   .progress-track {
     width: 100%;
-    height: 8px;
-    background: #e2e8f0;
-    border: 1px solid rgba(15, 23, 42, 0.08);
+    height: 7px;
+    background: rgba(148, 163, 184, 0.24);
     border-radius: 999px;
     overflow: hidden;
   }
@@ -275,30 +490,83 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     height: 100%;
     background: linear-gradient(90deg, #4f46e5, #059669, #db2777);
     border-radius: 999px;
-    transition: width 0.25s ease;
+    transition: width 0.22s ease;
   }
   .status-text {
     font-size: 13px;
-    color: #475569;
-    font-weight: 500;
+    color: var(--st-muted);
+    font-weight: 600;
     margin: 0;
   }
-  .status-text.error {
-    color: #be123c;
+  .status-text.error { color: #e11d48; }
+  @media (prefers-reduced-motion: reduce) {
+    .marquee-lane { animation: none !important; }
   }
 </style>
 </head>
 <body>
+  <div class="bg-stage" aria-hidden="true">
+    <div class="bg-grid"></div>
+    <div class="bg-marquee-layer">
+      <div class="marquee-lane is-top">
+        <span class="float-chip fc-indigo">PLN · USD · EUR</span>
+        <span class="float-chip fc-emerald">TWR &amp; XIRR</span>
+        <span class="float-chip fc-rose">PIT-38 FIFO</span>
+        <span class="float-chip fc-sky">Intrinsic Value DCF</span>
+        <span class="float-chip fc-pink">Soft Analysis 25</span>
+        <span class="float-chip fc-violet">Portfolio AI Insights</span>
+        <span class="float-chip fc-amber">Monte Carlo 5K</span>
+        <span class="float-chip fc-emerald">Local &amp; private</span>
+        <span class="float-chip fc-indigo">PLN · USD · EUR</span>
+        <span class="float-chip fc-emerald">TWR &amp; XIRR</span>
+        <span class="float-chip fc-rose">PIT-38 FIFO</span>
+        <span class="float-chip fc-sky">Intrinsic Value DCF</span>
+        <span class="float-chip fc-pink">Soft Analysis 25</span>
+        <span class="float-chip fc-violet">Portfolio AI Insights</span>
+        <span class="float-chip fc-amber">Monte Carlo 5K</span>
+        <span class="float-chip fc-emerald">Local &amp; private</span>
+      </div>
+      <div class="marquee-lane is-bot">
+        <span class="float-chip fc-violet">Portfolio AI Insights</span>
+        <span class="float-chip fc-emerald">Local &amp; private</span>
+        <span class="float-chip fc-indigo">PLN · USD · EUR</span>
+        <span class="float-chip fc-pink">Soft Analysis 25</span>
+        <span class="float-chip fc-sky">Intrinsic Value DCF</span>
+        <span class="float-chip fc-rose">PIT-38 FIFO</span>
+        <span class="float-chip fc-emerald">TWR &amp; XIRR</span>
+        <span class="float-chip fc-amber">Monte Carlo 5K</span>
+        <span class="float-chip fc-violet">Portfolio AI Insights</span>
+        <span class="float-chip fc-emerald">Local &amp; private</span>
+        <span class="float-chip fc-indigo">PLN · USD · EUR</span>
+        <span class="float-chip fc-pink">Soft Analysis 25</span>
+        <span class="float-chip fc-sky">Intrinsic Value DCF</span>
+        <span class="float-chip fc-rose">PIT-38 FIFO</span>
+        <span class="float-chip fc-emerald">TWR &amp; XIRR</span>
+        <span class="float-chip fc-amber">Monte Carlo 5K</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="start-topbar">
+    <div class="start-seg" role="group" aria-label="Language">
+      <button type="button" class="start-seg-btn" id="start-lang-en" data-start-lang="en">EN</button>
+      <button type="button" class="start-seg-btn" id="start-lang-pl" data-start-lang="pl">PL</button>
+    </div>
+    <button type="button" class="start-theme-btn" id="start-theme-btn" aria-label="Toggle dark mode">
+      <span id="start-theme-icon">🌙</span>
+      <span id="start-theme-label">Dark</span>
+    </button>
+  </div>
+
   <div class="start-screen">
     <div class="upload-card">
       <div class="brand-badge" aria-hidden="true">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="3 17 9 11 13 15 21 7"/>
           <polyline points="15 7 21 7 21 13"/>
         </svg>
       </div>
       <h1 class="upload-title">Stock Portfolio Tracker</h1>
-      <p class="upload-subtitle">Import your account history as a ZIP file to generate a report.</p>
 
       <input id="file-input" type="file" accept=".zip" style="display:none">
       <div id="dropzone" class="dropzone" role="button" tabindex="0">
@@ -310,16 +578,23 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
           </svg>
         </div>
         <div id="dropzone-heading" class="dropzone-heading">Drop your history ZIP here</div>
-        <div class="dropzone-hint">or click to select an XTB export archive</div>
-        <span class="dropzone-btn">Choose file</span>
+        <span id="dropzone-btn" class="dropzone-btn">Choose file</span>
       </div>
 
-      <div class="feature-pills" aria-hidden="true">
-        <span class="feature-pill">PLN · USD · EUR</span>
-        <span class="feature-pill">TWR &amp; XIRR</span>
-        <span class="feature-pill">PIT-38 FIFO</span>
-        <span class="feature-pill">Portfolio AI Insights</span>
-        <span class="feature-pill">Local &amp; private</span>
+      <div id="recent-file-bar" class="recent-file-bar" __RECENT_HIDDEN__>
+        <div class="recent-file-info">
+          <span class="recent-file-badge" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </span>
+          <div class="recent-file-meta">
+            <div class="recent-file-kicker" id="recent-file-kicker">Last opened</div>
+            <div class="recent-file-name" id="recent-file-name">__RECENT_NAME__</div>
+          </div>
+        </div>
+        <div class="recent-file-actions">
+          <button type="button" id="recent-open-btn" class="recent-open-btn">Open</button>
+          <button type="button" id="recent-clear-btn" class="recent-clear-btn" title="Remove recent file">×</button>
+        </div>
       </div>
 
       <div id="progress-wrap" class="progress-wrap">
@@ -332,14 +607,67 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   </div>
 <script>
 (function() {
+  const I18N = __START_I18N_JSON__;
   const dropzone = document.getElementById('dropzone');
   const heading = document.getElementById('dropzone-heading');
+  const chooseBtn = document.getElementById('dropzone-btn');
   const fileInput = document.getElementById('file-input');
   const progressWrap = document.getElementById('progress-wrap');
   const progressBar = document.getElementById('progress-bar');
   const statusText = document.getElementById('status-text');
+  const recentBar = document.getElementById('recent-file-bar');
+  const recentKicker = document.getElementById('recent-file-kicker');
+  const recentNameEl = document.getElementById('recent-file-name');
+  const recentOpenBtn = document.getElementById('recent-open-btn');
+  const recentClearBtn = document.getElementById('recent-clear-btn');
+  const themeBtn = document.getElementById('start-theme-btn');
+  const themeIcon = document.getElementById('start-theme-icon');
+  const themeLabel = document.getElementById('start-theme-label');
+  let curLang = document.documentElement.getAttribute('lang') === 'pl' ? 'pl' : 'en';
+  let curTheme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
   let busy = false;
   let pollTimer = null;
+
+  function t(key) {
+    return (I18N[curLang] && I18N[curLang][key]) || (I18N.en && I18N.en[key]) || key;
+  }
+
+  function applyStartUi() {
+    document.documentElement.setAttribute('lang', curLang);
+    document.documentElement.setAttribute('data-theme', curTheme);
+    document.querySelectorAll('[data-start-lang]').forEach(function(b) {
+      b.classList.toggle('active', b.getAttribute('data-start-lang') === curLang);
+    });
+    if (!busy && heading) heading.textContent = t('start_drop_heading');
+    if (chooseBtn) chooseBtn.textContent = t('start_choose_btn');
+    if (recentKicker) recentKicker.textContent = t('start_recent_label');
+    if (recentOpenBtn) recentOpenBtn.textContent = t('start_recent_open');
+    if (recentClearBtn) recentClearBtn.title = t('start_recent_clear');
+    if (themeIcon) themeIcon.textContent = curTheme === 'dark' ? '☀️' : '🌙';
+    if (themeLabel) themeLabel.textContent = curTheme === 'dark' ? t('theme_light') : t('theme_dark');
+  }
+
+  function persistPrefs() {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.set_ui_prefs) {
+      window.pywebview.api.set_ui_prefs(curLang, curTheme);
+    }
+  }
+
+  document.querySelectorAll('[data-start-lang]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      curLang = btn.getAttribute('data-start-lang') === 'pl' ? 'pl' : 'en';
+      applyStartUi();
+      persistPrefs();
+    });
+  });
+
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function() {
+      curTheme = curTheme === 'dark' ? 'light' : 'dark';
+      applyStartUi();
+      persistPrefs();
+    });
+  }
 
   function showStatus(pct, message, isError) {
     progressWrap.classList.add('active');
@@ -356,17 +684,17 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
         const st = await window.pywebview.api.get_build_status();
         if (!st) return;
         if (st.state === 'running') {
-          showStatus(st.progress || 15, st.message || 'Generating report…', false);
+          showStatus(st.progress || 15, st.message || t('start_generating'), false);
         } else if (st.state === 'error') {
           clearInterval(pollTimer);
           pollTimer = null;
           busy = false;
-          showStatus(0, st.message || 'Unable to generate the report.', true);
+          showStatus(0, st.message || t('start_fail'), true);
         } else if (st.state === 'done' && st.report_url) {
           clearInterval(pollTimer);
           pollTimer = null;
-          showStatus(100, 'Opening report...', false);
-          window.location.href = st.report_url;
+          showStatus(100, t('start_opening'), false);
+          window.location.replace(st.report_url);
         }
       } catch (e) {}
     }, 220);
@@ -375,12 +703,12 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   function handleFileObject(file) {
     if (!file || busy) return;
     if (!file.name.toLowerCase().endsWith('.zip')) {
-      showStatus(0, 'Select a .zip archive.', true);
+      showStatus(0, t('start_zip_error'), true);
       return;
     }
     busy = true;
     heading.textContent = file.name;
-    showStatus(10, 'Loading ' + file.name + '…', false);
+    showStatus(10, t('start_loading') + ' ' + file.name + '…', false);
     const reader = new FileReader();
     reader.onload = async function(ev) {
       const result = String(ev.target.result || '');
@@ -393,6 +721,33 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     reader.readAsDataURL(file);
   }
 
+  if (recentOpenBtn) {
+    recentOpenBtn.addEventListener('click', async function() {
+      if (busy) return;
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.open_last_zip) {
+        const res = await window.pywebview.api.open_last_zip();
+        if (res && res.started) {
+          busy = true;
+          if (res.filename) heading.textContent = res.filename;
+          showStatus(10, t('start_generating'), false);
+          startPolling();
+        } else if (res && res.error) {
+          showStatus(0, res.error, true);
+          if (recentBar) recentBar.hidden = true;
+        }
+      }
+    });
+  }
+
+  if (recentClearBtn) {
+    recentClearBtn.addEventListener('click', async function() {
+      if (recentBar) recentBar.hidden = true;
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.clear_last_zip) {
+        await window.pywebview.api.clear_last_zip();
+      }
+    });
+  }
+
   dropzone.addEventListener('click', async function() {
     if (busy) return;
     if (window.pywebview && window.pywebview.api && window.pywebview.api.browse_zip_dialog) {
@@ -400,7 +755,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
       if (res && res.started) {
         busy = true;
         if (res.filename) heading.textContent = res.filename;
-        showStatus(8, 'Calculating metrics and benchmark comparisons...', false);
+        showStatus(8, t('start_generating'), false);
         startPolling();
         return;
       }
@@ -433,18 +788,48 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
       handleFileObject(e.dataTransfer.files[0]);
     }
   });
+
+  applyStartUi();
 })();
 </script>
 </body>
 </html>"""
 
 
+def render_start_screen_html(
+    *,
+    language: str | None = None,
+    theme: str | None = None,
+    last_zip: dict[str, str] | None = None,
+) -> str:
+    """Render the desktop start screen pre-populated with saved language, theme, and recent ZIP."""
+    prefs = load_ui_prefs()
+    lang = normalize_language(language if language is not None else prefs.get("language"))
+    thm = normalize_theme(theme if theme is not None else prefs.get("theme"))
+    recent = last_zip if last_zip is not None else get_valid_last_zip()
+    recent_label = ""
+    if recent:
+        recent_label = recent.get("name", "")
+        if recent.get("updated"):
+            recent_label = f"{recent_label} · {recent['updated']}"
+    return (
+        _DESKTOP_START_HTML.replace("__INIT_LANG__", lang)
+        .replace("__INIT_THEME__", thm)
+        .replace("__RECENT_HIDDEN__", "" if recent else "hidden")
+        .replace("__RECENT_NAME__", html_lib.escape(recent_label))
+        .replace("__START_I18N_JSON__", json.dumps(i18n_bundle()).replace("<", "\\u003c"))
+    )
+
+
 class _LiveReportBridge:
     """Expose start-screen ZIP loading, live statistics refresh, benchmark simulation, and currency switch to pywebview."""
 
     def __init__(self, html_path: Path | None = None, currency: str = "pln"):
+        prefs = load_ui_prefs()
         self._html_path: Path | None = Path(html_path).resolve() if html_path else None
         self._currency = (currency or "pln").lower()
+        self._language = normalize_language(prefs.get("language"))
+        self._theme = normalize_theme(prefs.get("theme"))
         self._window = None
         self._build_state = "idle"
         self._build_progress = 0
@@ -456,6 +841,33 @@ class _LiveReportBridge:
         self._cached_accounts_key: tuple | None = None
         self._cached_accounts: list | None = None
         self._live_lock = threading.Lock()
+
+    def get_start_prefs(self) -> dict[str, object]:
+        prefs = load_ui_prefs()
+        return {
+            "language": prefs["language"],
+            "theme": prefs["theme"],
+            "last_zip": get_valid_last_zip(),
+        }
+
+    def set_ui_prefs(
+        self, language: str | None = None, theme: str | None = None
+    ) -> dict[str, object]:
+        saved = save_ui_prefs(language=language, theme=theme)
+        self._language = saved["language"]
+        self._theme = saved["theme"]
+        return {"ok": True, "language": self._language, "theme": self._theme}
+
+    def clear_last_zip(self) -> dict[str, object]:
+        clear_last_zip()
+        return {"ok": True}
+
+    def open_last_zip(self) -> dict[str, object]:
+        recent = get_valid_last_zip()
+        if not recent:
+            clear_last_zip()
+            return {"started": False, "error": "Saved file is no longer available."}
+        return self.start_zip_path(recent["path"], display_name=recent["name"])
 
     def set_window(self, window) -> None:
         self._window = window
@@ -500,11 +912,18 @@ class _LiveReportBridge:
         self.start_zip_path(selected_path)
         return {"started": True, "filename": Path(selected_path).name}
 
-    def start_zip_path(self, zip_path: str | Path) -> dict[str, object]:
+    def start_zip_path(
+        self, zip_path: str | Path, display_name: str | None = None
+    ) -> dict[str, object]:
         path = Path(zip_path)
+        shown_name = (display_name or path.name).strip() or path.name
         self._build_state = "running"
         self._build_progress = 8
-        self._build_message = "Calculating metrics and benchmark comparisons..."
+        self._build_message = (
+            "Obliczanie wskaźników i benchmarków..."
+            if self._language == "pl"
+            else "Calculating metrics and benchmark comparisons..."
+        )
 
         def on_progress(fraction: float, message: str) -> None:
             self._build_progress = max(5, min(98, int(fraction * 100)))
@@ -517,21 +936,29 @@ class _LiveReportBridge:
                     path,
                     work_dir,
                     currency=self._currency,
+                    language=self._language,
+                    theme=self._theme,
                     use_cache=True,
                     refresh_latest=True,
                     on_progress=on_progress,
                 )
+                try:
+                    record_last_zip(path, display_name=shown_name)
+                except OSError:
+                    pass
                 self._html_path = report.resolve()
                 self._report_url = self._html_path.as_uri()
                 self._build_progress = 100
-                self._build_message = "Opening report..."
+                self._build_message = (
+                    "Otwieranie raportu..." if self._language == "pl" else "Opening report..."
+                )
                 self._build_state = "done"
             except Exception as exc:
                 self._build_message = str(exc).strip() or exc.__class__.__name__
                 self._build_state = "error"
 
         threading.Thread(target=work, daemon=True).start()
-        return {"started": True, "filename": path.name}
+        return {"started": True, "filename": shown_name}
 
     def start_zip_base64(self, filename: str, b64_payload: str) -> dict[str, object]:
         import base64
@@ -540,7 +967,11 @@ class _LiveReportBridge:
 
         self._build_state = "running"
         self._build_progress = 8
-        self._build_message = "Calculating metrics and benchmark comparisons..."
+        self._build_message = (
+            "Obliczanie wskaźników i benchmarków..."
+            if self._language == "pl"
+            else "Calculating metrics and benchmark comparisons..."
+        )
 
         def on_progress(fraction: float, message: str) -> None:
             self._build_progress = max(5, min(98, int(fraction * 100)))
@@ -554,14 +985,25 @@ class _LiveReportBridge:
                     raw_bytes,
                     work_dir,
                     currency=self._currency,
+                    language=self._language,
+                    theme=self._theme,
                     use_cache=True,
                     refresh_latest=True,
                     on_progress=on_progress,
                 )
+                try:
+                    last_copy = app_writable_root() / "data" / "last_upload.zip"
+                    last_copy.parent.mkdir(parents=True, exist_ok=True)
+                    last_copy.write_bytes(raw_bytes)
+                    record_last_zip(last_copy, display_name=filename)
+                except OSError:
+                    pass
                 self._html_path = report.resolve()
                 self._report_url = self._html_path.as_uri()
                 self._build_progress = 100
-                self._build_message = "Opening report..."
+                self._build_message = (
+                    "Otwieranie raportu..." if self._language == "pl" else "Opening report..."
+                )
                 self._build_state = "done"
             except Exception as exc:
                 self._build_message = str(exc).strip() or exc.__class__.__name__
@@ -604,7 +1046,7 @@ class _LiveReportBridge:
             )
             data.radar = self._last_radar
             self._last_data = data
-            return build_live_payload(data, sorted(self._custom_tickers))
+            return build_live_payload(data, sorted(self._custom_tickers), language=self._language)
         finally:
             self._live_lock.release()
 
@@ -631,8 +1073,38 @@ class _LiveReportBridge:
                 if data.radar is not None:
                     self._last_radar = data.radar
                 if self._html_path is not None:
-                    self._html_path.write_text(render_html_report(data), encoding="utf-8")
+                    self._html_path.write_text(
+                        render_html_report(data, language=self._language, theme=self._theme),
+                        encoding="utf-8",
+                    )
                 return {"ok": True, "currency": currency}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def switch_language(self, language: str = "en") -> dict[str, object]:
+        """Switch UI language (EN / PL), persist preference, and re-render report cleanly."""
+        from stock_portfolio_tracker.report import render_html_report
+
+        lang = normalize_language(language)
+        self._language = lang
+        save_ui_prefs(language=lang)
+        with self._live_lock:
+            try:
+                if self._html_path is not None and self._last_data is not None:
+                    self._html_path.write_text(
+                        render_html_report(self._last_data, language=lang, theme=self._theme),
+                        encoding="utf-8",
+                    )
+                    return {"ok": True, "language": lang, "reloaded": True}
+                accounts = self._load_cached_accounts()
+                if self._html_path is not None and accounts:
+                    data = self._ensure_report_data(self._currency)
+                    self._html_path.write_text(
+                        render_html_report(data, language=lang, theme=self._theme),
+                        encoding="utf-8",
+                    )
+                    return {"ok": True, "language": lang, "reloaded": True}
+                return {"ok": True, "language": lang, "reloaded": False}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -707,6 +1179,8 @@ class _LiveReportBridge:
         api_key: str | None = None,
         model: str = "",
         finnhub_api_key: str | None = None,
+        provider: str = "",
+        agy_model: str = "",
     ) -> dict[str, object]:
         from stock_portfolio_tracker.ai_advisor import save_local_ai_config
 
@@ -715,6 +1189,8 @@ class _LiveReportBridge:
                 api_key=api_key,
                 model=model or None,
                 finnhub_api_key=finnhub_api_key,
+                provider=provider or None,
+                agy_model=agy_model or None,
             )
             return {"ok": True, "status": status}
         except Exception as exc:
@@ -777,6 +1253,7 @@ class _LiveReportBridge:
         history: list[dict[str, str]] | None = None,
         currency: str = "pln",
         language: str = "en",
+        provider: str = "",
     ) -> dict[str, object]:
         from stock_portfolio_tracker.ai_advisor import ask_portfolio_ai_question
 
@@ -789,10 +1266,267 @@ class _LiveReportBridge:
                     history=history,
                     model=model or None,
                     language=language or None,
+                    provider=provider or None,
                 )
                 return {"ok": True, **result}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
+
+    def fetch_dcf_fundamentals(self, symbol: str, force_refresh: bool = False) -> dict[str, object]:
+        from stock_portfolio_tracker.dcf import fetch_dcf_fundamentals
+
+        try:
+            result = fetch_dcf_fundamentals(
+                symbol, use_cache=True, force_refresh=bool(force_refresh)
+            )
+            return {"ok": True, "data": result}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def generate_dcf_ai_scenarios(
+        self,
+        dcf_inputs: dict[str, object],
+        model: str = "",
+        language: str = "en",
+        provider: str = "",
+    ) -> dict[str, object]:
+        from stock_portfolio_tracker.dcf import (
+            generate_dcf_dual_ai,
+            list_saved_dcf_archive,
+            save_dcf_analysis,
+        )
+
+        with self._live_lock:
+            try:
+                radar_item = None
+                inp_dict = dict(dcf_inputs or {})
+                sym = str(inp_dict.get("symbol") or "").strip().upper()
+                radar_src = self._last_radar or (
+                    self._last_data.radar if self._last_data is not None else None
+                )
+                if sym and isinstance(radar_src, dict):
+                    for item in radar_src.get("holdings") or []:
+                        if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym:
+                            radar_item = item
+                            break
+                result = generate_dcf_dual_ai(
+                    inp_dict,
+                    radar_item=radar_item,
+                    language=language or self._language or "en",
+                    provider=provider or None,
+                )
+                saved = (
+                    save_dcf_analysis(
+                        sym,
+                        result,
+                        company_name=str(inp_dict.get("company_name") or sym),
+                        domain=str(inp_dict.get("domain") or ""),
+                    )
+                    if sym
+                    else result
+                )
+                return {
+                    "ok": True,
+                    "result": saved,
+                    "archive": list_saved_dcf_archive(),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def delete_dcf_analysis(self, symbol: str, entry_id: str = "") -> dict[str, object]:
+        from stock_portfolio_tracker.dcf import delete_dcf_analysis
+
+        try:
+            archive = delete_dcf_analysis(symbol, entry_id or None)
+            return {"ok": True, "archive": archive}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_dcf_manual(self, symbol: str, payload: dict[str, object]) -> dict[str, object]:
+        from stock_portfolio_tracker.dcf import list_saved_dcf_archive, save_dcf_manual_snapshot
+
+        try:
+            saved = save_dcf_manual_snapshot(symbol, dict(payload or {}))
+            return {"ok": True, "result": saved, "archive": list_saved_dcf_archive()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def search_companies(self, query: str, limit: int = 8) -> dict[str, object]:
+        from stock_portfolio_tracker.company_search import search_companies
+
+        try:
+            results = search_companies(query, limit=limit)
+            return {"ok": True, "results": results}
+        except Exception as exc:
+            return {"ok": False, "results": [], "error": str(exc)}
+
+    def remove_monitored_company(self, symbol: str) -> dict[str, object]:
+        from stock_portfolio_tracker.company_search import remove_watchlist_company
+        from stock_portfolio_tracker.dcf import delete_dcf_analysis
+        from stock_portfolio_tracker.qualitative import delete_qualitative_score
+
+        try:
+            sym = str(symbol or "").strip().upper()
+            remove_watchlist_company(sym)
+            dcf_arch = delete_dcf_analysis(sym, None)
+            qual_arch = delete_qualitative_score(sym, None)
+            return {"ok": True, "dcf_archive": dcf_arch, "qual_archive": qual_arch}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def fetch_qualitative_evidence(
+        self, symbol: str, force_refresh: bool = False
+    ) -> dict[str, object]:
+        from stock_portfolio_tracker.qualitative import fetch_qualitative_evidence
+
+        try:
+            evidence = fetch_qualitative_evidence(
+                symbol, use_cache=True, force_refresh=bool(force_refresh)
+            )
+            return {"ok": True, "evidence": evidence}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def evaluate_qualitative_ai(
+        self,
+        symbol: str,
+        evidence: dict[str, object] | None = None,
+        user_notes: str = "",
+        model: str = "",
+        language: str = "en",
+        use_web_search: bool = True,
+        provider: str = "",
+    ) -> dict[str, object]:
+        from stock_portfolio_tracker.qualitative import (
+            evaluate_qualitative_dual_ai,
+            list_saved_qualitative_archive,
+            save_qualitative_score,
+        )
+
+        with self._live_lock:
+            try:
+                radar_item = None
+                sym = str(symbol or "").strip().upper()
+                ev_dict = dict(evidence) if isinstance(evidence, dict) else None
+                radar_src = self._last_radar or (
+                    self._last_data.radar if self._last_data is not None else None
+                )
+                if sym and isinstance(radar_src, dict):
+                    for item in radar_src.get("holdings") or []:
+                        if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym:
+                            radar_item = item
+                            break
+                evaluation = evaluate_qualitative_dual_ai(
+                    sym,
+                    evidence=ev_dict,
+                    user_notes=user_notes or "",
+                    radar_item=radar_item,
+                    language=language or self._language or "en",
+                    provider=provider or None,
+                )
+                # Auto-save every completed company audit with timestamp & history
+                saved = save_qualitative_score(sym, evaluation, append_history=True)
+                return {
+                    "ok": True,
+                    "evaluation": saved,
+                    "archive": list_saved_qualitative_archive(),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def add_company_ticker(self, symbol: str, force_refresh: bool = False) -> dict[str, object]:
+        """Auto-fetch Yahoo DCF fundamentals + qualitative evidence + logo domain for any added ticker."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from stock_portfolio_tracker.company_search import upsert_watchlist_company
+        from stock_portfolio_tracker.dcf import (
+            fetch_dcf_fundamentals,
+            load_saved_dcf_analyses,
+        )
+        from stock_portfolio_tracker.qualitative import (
+            fetch_qualitative_evidence,
+            load_saved_qualitative_scores,
+        )
+
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return {"ok": False, "error": "Ticker symbol is required."}
+        dcf_res: dict[str, object] | None = None
+        qual_res: dict[str, object] | None = None
+        err_dcf = ""
+        err_qual = ""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_dcf = pool.submit(
+                fetch_dcf_fundamentals, sym, use_cache=True, force_refresh=bool(force_refresh)
+            )
+            f_qual = pool.submit(
+                fetch_qualitative_evidence, sym, use_cache=True, force_refresh=bool(force_refresh)
+            )
+            try:
+                dcf_res = f_dcf.result()
+            except Exception as exc:
+                err_dcf = str(exc)
+            try:
+                qual_res = f_qual.result()
+            except Exception as exc:
+                err_qual = str(exc)
+        if dcf_res is None and qual_res is None:
+            return {"ok": False, "error": err_dcf or err_qual or f"Could not load data for {sym}."}
+        # Persist added company in local watchlist for ongoing monitoring across restarts
+        try:
+            dcf_in = (dcf_res.get("inputs") or {}) if isinstance(dcf_res, dict) else {}
+            cname = str(
+                (qual_res or {}).get("company_name") or dcf_in.get("company_name") or sym
+            ).strip()
+            dom = str((qual_res or {}).get("domain") or (dcf_res or {}).get("domain") or "").strip()
+            sec = str((qual_res or {}).get("sector") or dcf_in.get("sector") or "").strip()
+            ind = str((qual_res or {}).get("industry") or "").strip()
+            ccy = str(dcf_in.get("currency") or (qual_res or {}).get("currency") or "USD").upper()
+            px = dcf_in.get("current_price")
+            upsert_watchlist_company(
+                sym,
+                company_name=cname,
+                domain=dom,
+                sector=sec,
+                industry=ind,
+                currency=ccy,
+                last_price=float(px) if px is not None else None,
+            )
+        except Exception:
+            pass
+        saved_dcf = load_saved_dcf_analyses().get(sym)
+        saved_qual = load_saved_qualitative_scores().get(sym)
+        return {
+            "ok": True,
+            "symbol": sym,
+            "dcf": dcf_res,
+            "evidence": qual_res,
+            "saved_dcf": saved_dcf,
+            "saved_qual": saved_qual,
+            "dcf_error": err_dcf,
+            "qual_error": err_qual,
+        }
+
+    def save_qualitative_score(self, symbol: str, record: dict[str, object]) -> dict[str, object]:
+        from stock_portfolio_tracker.qualitative import (
+            list_saved_qualitative_archive,
+            save_qualitative_score,
+        )
+
+        try:
+            saved = save_qualitative_score(symbol, dict(record or {}))
+            return {"ok": True, "saved": saved, "archive": list_saved_qualitative_archive()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_qualitative_score(self, symbol: str, entry_id: str = "") -> dict[str, object]:
+        from stock_portfolio_tracker.qualitative import delete_qualitative_score
+
+        try:
+            archive = delete_qualitative_score(symbol, entry_id or None)
+            return {"ok": True, "archive": archive}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 def _capture_readiness(window, ready_file: Path | None, report: bool) -> None:
@@ -861,19 +1595,24 @@ def open_desktop_app(
 ) -> None:
     """Open the modern HTML/CSS Fintech Dark Mode start screen in PyWebView and transition to the report."""
     webview, gui = _prepare_webview()
+    prefs = load_ui_prefs()
     start_dir = app_writable_root() / "data"
     start_dir.mkdir(parents=True, exist_ok=True)
     start_file = start_dir / "start_screen.html"
-    start_file.write_text(_DESKTOP_START_HTML, encoding="utf-8")
+    start_file.write_text(
+        render_start_screen_html(language=prefs["language"], theme=prefs["theme"]),
+        encoding="utf-8",
+    )
 
     bridge = _LiveReportBridge(None, currency=currency)
+    window_bg = "#0b1120" if prefs["theme"] == "dark" else BG
     window = webview.create_window(
         "Stock Portfolio Tracker",
         url=start_file.resolve().as_uri(),
         width=width,
         height=height,
         min_size=(760, 560),
-        background_color=BG,
+        background_color=window_bg,
         js_api=bridge,
     )
     bridge.set_window(window)
@@ -965,16 +1704,7 @@ class AnalyzerApp:
             bg=BG,
             fg=FG,
             font=("Segoe UI", 22, "bold"),
-        ).pack(anchor="center")
-
-        tk.Label(
-            outer,
-            text="Import your account history as a ZIP file to generate a report.",
-            bg=BG,
-            fg=MUTED,
-            justify="center",
-            font=("Segoe UI", 10),
-        ).pack(anchor="center", pady=(6, 24))
+        ).pack(anchor="center", pady=(0, 22))
 
         drop_canvas = tk.Canvas(
             outer,
@@ -1012,19 +1742,8 @@ class AnalyzerApp:
             font=("Segoe UI", 14, "bold"),
             cursor="hand2",
         )
-        drop.pack(anchor="center")
+        drop.pack(anchor="center", pady=(0, 16))
         self._drop_label = drop
-
-        drop_sub = tk.Label(
-            drop_card,
-            text="or click to select a file",
-            bg=DROP_BG,
-            fg=MUTED,
-            font=("Segoe UI", 10),
-            cursor="hand2",
-        )
-        drop_sub.pack(anchor="center", pady=(4, 16))
-        self._drop_sub = drop_sub
 
         btn = tk.Button(
             drop_card,
@@ -1048,7 +1767,7 @@ class AnalyzerApp:
 
         drop_canvas.bind("<Configure>", self._redraw_dropzone)
 
-        for widget in (drop_canvas, drop_card, icon_canvas, drop, drop_sub):
+        for widget in (drop_canvas, drop_card, icon_canvas, drop):
             widget.bind("<Button-1>", lambda _e: self._browse())
             widget.bind("<Enter>", lambda _e: self._set_hover(True))
             widget.bind("<Leave>", lambda _e: self._set_hover(False))
@@ -1138,7 +1857,7 @@ class AnalyzerApp:
             return
         self._hovered = hovered
         bg_color = DROP_HOVER_BG if hovered else DROP_BG
-        for w in (self._drop_card, self._icon_canvas, self._drop_label, self._drop_sub):
+        for w in (self._drop_card, self._icon_canvas, self._drop_label):
             try:
                 w.configure(bg=bg_color)
             except Exception:

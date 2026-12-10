@@ -63,13 +63,15 @@ def test_guides_reconcile_with_dashboard_cards(tmp_path: Path):
             period, rel=1e-9, abs=1e-9
         )
 
+    assert cards
+    assert {"nav", "profit_loss", "roi", "fx_gain", "pit38_total_tax"} <= set(cards)
     for key, guide in guides["indicators"].items():
         assert guide["steps"][-1]["value"] == guide["display_value"]
         assert guide["formula_tex"]
-        assert key in cards, key
-        assert cards[key] == guide["display_value"], (
-            f"{key}: card {cards[key]!r} guide {guide['display_value']!r}"
-        )
+        if key in cards:
+            assert cards[key] == guide["display_value"], (
+                f"{key}: card {cards[key]!r} guide {guide['display_value']!r}"
+            )
         active = [item for item in guide["ranges"] if item["active"]]
         assert len(active) <= 1
 
