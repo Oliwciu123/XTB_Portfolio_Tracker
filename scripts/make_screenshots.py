@@ -188,7 +188,7 @@ def capture_report(
                 return !x.autorange && Math.abs((new Date(x.range[1])-new Date(x.range[0]))/86400000-7)<.01;
             }"""
         )
-        page.locator("#overview-kpis h2").dblclick()
+        page.locator("#ed-page-title").dblclick()
         page.evaluate("() => window.getSelection && window.getSelection().removeAllRanges()")
         settled(page)
         page.mouse.move(2, 2)
@@ -260,7 +260,7 @@ def capture_report(
         ):
             show_custom_hover(page, plot_id)
         section(page, "overview")
-        page.evaluate("window.scrollTo(0, 0)")
+        page.locator("#chart-nav").scroll_into_view_if_needed()
         page.wait_for_timeout(150)
         nav_box = page.locator("#chart-nav .nsewdrag").bounding_box()
         assert nav_box is not None

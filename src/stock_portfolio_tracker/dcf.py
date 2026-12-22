@@ -150,6 +150,38 @@ _COUNTRY_NAME_TO_CODE: dict[str, str] = {
     "taiwan": "TW",
 }
 
+# Empirical steady-state effective tax rate medians by sector (US/Global large-cap peers)
+SECTOR_PEER_EFFECTIVE_TAX_US: tuple[tuple[tuple[str, ...], float], ...] = (
+    (("technology", "software", "semiconductor", "information"), 18.5),
+    (("health", "pharma", "biotech", "medical"), 17.5),
+    (("communication", "media", "telecom"), 19.5),
+    (("real estate", "reit"), 15.0),
+    (("utilit",), 20.0),
+    (("financial", "bank", "insurance"), 20.5),
+    (("industrial", "defense", "aerospace", "defense"), 21.0),
+    (("consumer", "retail", "staple", "cyclical", "defensive"), 21.5),
+    (("material", "chemical", "mining", "metal"), 22.5),
+    (("energy", "oil", "gas"), 23.5),
+)
+
+
+def sector_peer_tax_rate(sector: str, country_code: str = "US") -> float:
+    """Estimate steady-state terminal effective tax rate from domestic/global sector peers."""
+    c_code = str(country_code or "US").upper()
+    c_prof = COUNTRY_RISK_PROFILES.get(c_code, COUNTRY_RISK_PROFILES["US"])
+    stat_rate = float(c_prof["marginal_tax_pct"])
+    sec_l = str(sector or "").lower()
+    us_peer = 21.0
+    for keywords, rate in SECTOR_PEER_EFFECTIVE_TAX_US:
+        if any(kw in sec_l for kw in keywords):
+            us_peer = rate
+            break
+    if c_code == "US":
+        return round(min(stat_rate, us_peer), 1)
+    scaled = us_peer * (stat_rate / 25.0)
+    return round(max(min(15.0, stat_rate), min(stat_rate, scaled)), 1)
+
+
 # Damodaran large-cap synthetic credit rating table: (min_interest_coverage, rating, spread_pct)
 SYNTHETIC_RATING_TABLE: tuple[tuple[float, str, float], ...] = (
     (8.50, "AAA", 0.59),
@@ -806,14 +838,15 @@ def fetch_dcf_fundamentals(
 
     country_code = _infer_country_code(info, clean_sym)
     profile = COUNTRY_RISK_PROFILES.get(country_code, COUNTRY_RISK_PROFILES["US"])
-    marginal_tax = float(profile["marginal_tax_pct"])
+    statutory_tax = float(profile["marginal_tax_pct"])
+    peer_target_tax = sector_peer_tax_rate(sector, country_code)
     rf_pct = (
         fetch_us_10y_yield(use_cache=use_cache)
         if currency == "USD"
         else float(profile["default_rf_pct"])
     )
 
-    # Effective tax rate: 3-year median of Tax Provision / Pretax Income, clamped to [0%, marginal_tax]
+    # Effective tax rate: 3-year median of Tax Provision / Pretax Income, clamped to [0%, statutory_tax]
     tax_ratios: list[float] = []
     for t_val, p_val in zip(tax_list[:3], pretax_list[:3], strict=False):
         if p_val and p_val > 0 and t_val is not None:
@@ -821,9 +854,19 @@ def fetch_dcf_fundamentals(
             if 0.0 <= ratio <= 55.0:
                 tax_ratios.append(ratio)
     if tax_ratios:
-        eff_tax_pct = round(min(marginal_tax, max(0.0, float(np.median(tax_ratios)))), 2)
+        eff_tax_pct = round(min(statutory_tax, max(0.0, float(np.median(tax_ratios)))), 2)
     else:
-        eff_tax_pct = round(marginal_tax * 0.85, 2)
+        eff_tax_pct = round(peer_target_tax * 0.90, 2)
+
+    # Estimate NOL carryforward from recent operating losses (for young/post-loss growth companies)
+    nol_m = 0.0
+    if ebits:
+        for eb in reversed(ebits[:5]):
+            if eb < 0:
+                nol_m += abs(eb) / 1e6
+            else:
+                nol_m = max(0.0, nol_m - eb / 1e6)
+        nol_m = round(nol_m, 1)
 
     beta_raw = _safe_float(info.get("beta"))
     beta = round(max(0.45, min(2.40, beta_raw)), 2) if beta_raw is not None else 1.05
@@ -917,7 +960,7 @@ def fetch_dcf_fundamentals(
         crp_pct=float(profile["crp_pct"]),
         pretax_cost_of_debt_pct=kd_pretax,
         effective_tax_rate_pct=eff_tax_pct,
-        marginal_tax_rate_pct=marginal_tax,
+        marginal_tax_rate_pct=peer_target_tax,
     )
     # Set sensible default terminal ROIC = WACC + 2.0% (modest moat)
     wacc_calc = compute_wacc(dcf_in)["wacc_pct"]
@@ -935,11 +978,22 @@ def fetch_dcf_fundamentals(
             f"Note: quote currency is {price_currency} while statements report in {currency} — double-check unit consistency."
         )
 
+    lifecycle_stage = classify_company_lifecycle(
+        ebit_margin_pct=op_margin_pct,
+        y1_rev_growth_pct=y1_g,
+        y2_rev_growth_pct=y2_g,
+        eff_tax_pct=eff_tax_pct,
+        marginal_tax_pct=peer_target_tax,
+        nol_m=nol_m,
+    )
+
     result = {
         "symbol": clean_sym,
         "yahoo_symbol": yahoo_sym,
         "domain": domain,
         "source": "yahoo_live",
+        "lifecycle_stage": lifecycle_stage,
+        "nol_carryforward_m": nol_m,
         "synthetic_rating": rating,
         "credit_spread_pct": spread_pct,
         "reinvestment_rate_pct": reinv_rate_pct,
@@ -1323,13 +1377,38 @@ def save_dcf_manual_snapshot(symbol: str, payload: dict[str, Any]) -> dict[str, 
     clean_sym = symbol.strip().upper()
     if not clean_sym:
         raise ValueError("Symbol is required.")
+    rev_val = _safe_float(payload.get("revenue_ttm_m"))
+    ebit_val = _safe_float(payload.get("ebit_ttm_m"))
+    margin_val = _safe_float(payload.get("ebit_margin_ttm_pct"))
+    if rev_val is None or rev_val <= 0:
+        if ebit_val is not None and margin_val and abs(margin_val) > 0.5:
+            rev_val = abs(ebit_val) / (abs(margin_val) / 100.0)
+        else:
+            rev_val = max(100.0, abs(ebit_val or 500.0) * 5.0)
+    if margin_val is None:
+        margin_val = (
+            ((ebit_val / rev_val) * 100.0) if (ebit_val is not None and rev_val > 0) else 20.0
+        )
+    if ebit_val is None:
+        ebit_val = rev_val * margin_val / 100.0
+    stage = normalize_lifecycle_stage(payload.get("lifecycle_stage"))
+    eff_raw = _safe_float(payload.get("effective_tax_rate_pct"))
+    eff_tax = round(max(0.0, min(55.0, eff_raw if eff_raw is not None else 19.0)), 2)
+    marg_raw = _safe_float(payload.get("marginal_tax_rate_pct"))
+    marg_tax = round(max(5.0, min(55.0, marg_raw if marg_raw is not None else 25.0)), 1)
+    stc = round(max(0.35, min(10.0, float(payload.get("sales_to_capital") or 2.0))), 2)
     today = {
+        "lifecycle_stage": stage,
         "current_price": round(max(0.01, float(payload.get("current_price") or 100.0)), 2),
         "market_cap_m": round(max(1.0, float(payload.get("market_cap_m") or 10000.0)), 1),
         "total_debt_m": round(max(0.0, float(payload.get("total_debt_m") or 0.0)), 1),
         "cash_m": round(max(0.0, float(payload.get("cash_m") or 0.0)), 1),
-        "ebit_ttm_m": round(float(payload.get("ebit_ttm_m") or 500.0), 1),
-        "effective_tax_rate_pct": round(float(payload.get("effective_tax_rate_pct") or 19.0), 1),
+        "revenue_ttm_m": round(rev_val, 1),
+        "ebit_margin_ttm_pct": round(margin_val, 2),
+        "ebit_ttm_m": round(ebit_val, 1),
+        "effective_tax_rate_pct": eff_tax,
+        "marginal_tax_rate_pct": marg_tax,
+        "nol_carryforward_m": round(max(0.0, float(payload.get("nol_carryforward_m") or 0.0)), 1),
         "beta": round(float(payload.get("beta") or 1.05), 2),
         "rf_pct": round(float(payload.get("rf_pct") or 4.25), 2),
         "erp_pct": round(float(payload.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP), 2),
@@ -1337,24 +1416,74 @@ def save_dcf_manual_snapshot(symbol: str, payload: dict[str, Any]) -> dict[str, 
         "credit_spread_pct": round(
             float(payload.get("spread_pct") or payload.get("credit_spread_pct") or 1.07), 2
         ),
+        "sales_to_capital": stc,
         "reinvestment_rate_pct": round(
             float(payload.get("reinv_pct") or payload.get("reinvestment_rate_pct") or 25.0), 1
         ),
     }
+    g1_v = _safe_float(payload.get("y1_g"))
+    if g1_v is None:
+        g1_v = _safe_float(payload.get("y1_rev_growth_pct")) or _safe_float(
+            payload.get("y1_ebit_growth_pct")
+        )
+    g2_v = _safe_float(payload.get("y2_g"))
+    if g2_v is None:
+        g2_v = _safe_float(payload.get("y2_rev_growth_pct")) or _safe_float(
+            payload.get("y2_ebit_growth_pct")
+        )
+    g3_v = _safe_float(payload.get("y3_g"))
+    if g3_v is None:
+        g3_v = _safe_float(payload.get("y3_rev_growth_pct")) or _safe_float(
+            payload.get("y3_to_n_ebit_growth_pct")
+        )
+    t_margin = _safe_float(payload.get("target_ebit_margin_pct"))
+    t_roic = _safe_float(payload.get("terminal_roic_pct"))
+    fade_b = payload.get("fade_wacc")
+    if fade_b is None:
+        fade_b = payload.get("fade_beta")
+    if fade_b is None:
+        fade_b = stage in ("startup", "growth")
+    t_beta_v = _safe_float(payload.get("terminal_beta"))
+    t_spread_v = _safe_float(payload.get("terminal_spread_pct"))
+    t_dw_v = _safe_float(payload.get("terminal_debt_weight_pct"))
+    stage_m = LIFECYCLE_STAGES[stage]
+    cur_dw = (
+        (today["total_debt_m"] / (today["market_cap_m"] + today["total_debt_m"])) * 100.0
+        if (today["market_cap_m"] + today["total_debt_m"]) > 0
+        else 0.0
+    )
     scenario = {
         "horizon_years": max(3, min(15, int(round(float(payload.get("horizon_years") or 6))))),
-        "y1_ebit_growth_pct": round(
-            float(payload.get("y1_g") or payload.get("y1_ebit_growth_pct") or 8.0), 1
-        ),
-        "y2_ebit_growth_pct": round(
-            float(payload.get("y2_g") or payload.get("y2_ebit_growth_pct") or 7.0), 1
-        ),
-        "y3_to_n_ebit_growth_pct": round(
-            float(payload.get("y3_g") or payload.get("y3_to_n_ebit_growth_pct") or 5.0), 1
-        ),
-        "reinvestment_rate_pct": today["reinvestment_rate_pct"],
+        "y1_rev_growth_pct": round(g1_v if g1_v is not None else 8.0, 1),
+        "y2_rev_growth_pct": round(g2_v if g2_v is not None else 7.0, 1),
+        "y3_rev_growth_pct": round(g3_v if g3_v is not None else 5.0, 1),
+        "target_ebit_margin_pct": round(t_margin if t_margin is not None else margin_val, 1),
+        "sales_to_capital": stc,
         "terminal_growth_pct": round(
             float(payload.get("term_g") or payload.get("terminal_growth_pct") or 2.5), 2
+        ),
+        "terminal_roic_pct": round(t_roic if t_roic is not None else 12.0, 1),
+        "fade_beta": bool(fade_b),
+        "fade_wacc": bool(fade_b),
+        "terminal_beta": round(
+            t_beta_v if t_beta_v is not None else min(today["beta"], float(stage_m["target_beta"])),
+            2,
+        ),
+        "terminal_spread_pct": round(
+            t_spread_v
+            if t_spread_v is not None
+            else min(today["credit_spread_pct"], float(stage_m["target_spread_pct"])),
+            2,
+        ),
+        "terminal_debt_weight_pct": round(
+            t_dw_v
+            if t_dw_v is not None
+            else (
+                min(45.0, max(cur_dw, float(stage_m["target_debt_weight_pct"])))
+                if fade_b
+                else cur_dw
+            ),
+            1,
         ),
     }
     val = compute_simple_dcf_model(today, scenario)
@@ -1527,7 +1656,7 @@ def build_initial_dcf_catalog(
                     crp_pct=float(c_prof["crp_pct"]),
                     pretax_cost_of_debt_pct=round(rf + 0.95, 2),
                     effective_tax_rate_pct=float(prof["effective_tax_rate_pct"]),
-                    marginal_tax_rate_pct=float(c_prof["marginal_tax_pct"]),
+                    marginal_tax_rate_pct=sector_peer_tax_rate(str(prof["sector"]), c_code),
                 )
                 wacc_now = compute_wacc(dcf_in)["wacc_pct"]
                 dcf_in.terminal_roic_pct = round(max(wacc_now + 2.0, 11.0), 2)
@@ -1548,6 +1677,13 @@ def build_initial_dcf_catalog(
                     ),
                     1,
                 )
+                stage_demo = classify_company_lifecycle(
+                    ebit_margin_pct=float(prof["ebit_margin_ttm_pct"]),
+                    y1_rev_growth_pct=float(prof["y1_rev_growth_pct"]),
+                    y2_rev_growth_pct=float(prof["y2_rev_growth_pct"]),
+                    eff_tax_pct=float(prof["effective_tax_rate_pct"]),
+                    marginal_tax_pct=float(c_prof["marginal_tax_pct"]),
+                )
                 demo_dual = build_demo_dual_dcf(
                     dcf_in,
                     ebit_ttm_m=ebit_demo_m,
@@ -1555,6 +1691,7 @@ def build_initial_dcf_catalog(
                     rating="AA",
                     spread_pct=0.70,
                     reinv_rate_pct=reinv_demo,
+                    lifecycle_stage=stage_demo,
                     language=language,
                 )
                 items.append(
@@ -1564,6 +1701,8 @@ def build_initial_dcf_catalog(
                         "is_etf": False,
                         "loaded": True,
                         "source": "demo",
+                        "lifecycle_stage": stage_demo,
+                        "nol_carryforward_m": 0.0,
                         "synthetic_rating": "AA",
                         "credit_spread_pct": 0.70,
                         "reinvestment_rate_pct": reinv_demo,
@@ -1603,6 +1742,8 @@ def build_initial_dcf_catalog(
                             "is_etf": False,
                             "loaded": True,
                             "source": str(pre.get("source") or "yahoo_live"),
+                            "lifecycle_stage": str(pre.get("lifecycle_stage") or "mature"),
+                            "nol_carryforward_m": float(pre.get("nol_carryforward_m") or 0.0),
                             "synthetic_rating": str(pre.get("synthetic_rating") or "A"),
                             "credit_spread_pct": float(pre.get("credit_spread_pct") or 1.07),
                             "reinvestment_rate_pct": float(
@@ -1836,6 +1977,7 @@ def build_initial_dcf_catalog(
         "default_symbol": items[0]["symbol"],
         "us_implied_erp": DAMODARAN_US_IMPLIED_ERP,
         "countries": COUNTRY_RISK_PROFILES,
+        "lifecycle_stages": LIFECYCLE_STAGES,
         "rating_spreads": [
             {"rating": r, "spread_pct": sp, "min_coverage": cov}
             for cov, r, sp in SYNTHETIC_RATING_TABLE
@@ -2069,8 +2211,116 @@ def generate_dcf_ai_scenarios(
 
 
 # ---------------------------------------------------------------------------
-# Simple Dual-Model DCF Engine (Gemini 4 Neon XHigh vs Claude Opus 5.5 High)
+# Lifecycle-Aware Dual-Model DCF Engine (Damodaran Framework)
 # ---------------------------------------------------------------------------
+
+LIFECYCLE_STAGES: dict[str, dict[str, Any]] = {
+    "startup": {
+        "id": "startup",
+        "en": "Startup",
+        "pl": "Startup",
+        "desc_en": "Pre-profit / negative EBIT with NOL shield and maturing WACC.",
+        "desc_pl": "Wczesny wzrost z tarczą NOL i dojrzewającym WACC.",
+        "default_horizon": 10,
+        "margin_conv_ratio": 0.75,
+        "fade_beta": True,
+        "target_beta": 1.10,
+        "target_spread_pct": 1.21,
+        "target_debt_weight_pct": 15.0,
+        "roic_spread_pct": 1.5,
+    },
+    "growth": {
+        "id": "growth",
+        "en": "Growth",
+        "pl": "Growth",
+        "desc_en": "Scaling profitability with tax convergence and gradual WACC maturation.",
+        "desc_pl": "Faza wzrostu ze zbieżnością podatku i dojrzewaniem WACC.",
+        "default_horizon": 8,
+        "margin_conv_ratio": 0.65,
+        "fade_beta": True,
+        "target_beta": 1.05,
+        "target_spread_pct": 0.92,
+        "target_debt_weight_pct": 12.0,
+        "roic_spread_pct": 3.0,
+    },
+    "mature": {
+        "id": "mature",
+        "en": "Mature",
+        "pl": "Mature",
+        "desc_en": "Stable margins, statutory tax convergence, and steady capital structure.",
+        "desc_pl": "Stabilne marże, ustawowy podatek i dojrzała struktura kapitału.",
+        "default_horizon": 6,
+        "margin_conv_ratio": 0.50,
+        "fade_beta": False,
+        "target_beta": 1.00,
+        "target_spread_pct": 0.92,
+        "target_debt_weight_pct": 0.0,
+        "roic_spread_pct": 2.5,
+    },
+    "decline": {
+        "id": "decline",
+        "en": "Decline",
+        "pl": "Decline",
+        "desc_en": "Short horizon, margin pressure, and zero excess terminal ROIC.",
+        "desc_pl": "Krótki horyzont, presja marż i brak nadwyżki ROIC.",
+        "default_horizon": 4,
+        "margin_conv_ratio": 0.50,
+        "fade_beta": False,
+        "target_beta": 1.00,
+        "target_spread_pct": 1.47,
+        "target_debt_weight_pct": 0.0,
+        "roic_spread_pct": 0.0,
+    },
+}
+
+
+def normalize_lifecycle_stage(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in LIFECYCLE_STAGES:
+        return val
+    if any(k in val for k in ("start", "young", "early", "pre-profit", "ipo")):
+        return "startup"
+    if any(k in val for k in ("grow", "scale", "wzrost")):
+        return "growth"
+    if any(k in val for k in ("declin", "shrink", "schył", "distress", "restruct")):
+        return "decline"
+    return "mature"
+
+
+def classify_company_lifecycle(
+    *,
+    ebit_margin_pct: float,
+    y1_rev_growth_pct: float,
+    y2_rev_growth_pct: float = 0.0,
+    eff_tax_pct: float = 20.0,
+    marginal_tax_pct: float = 25.0,
+    nol_m: float = 0.0,
+) -> str:
+    """Auto-classify a public company into Damodaran's 4 DCF lifecycle profiles."""
+    if ebit_margin_pct <= 0.0 or (ebit_margin_pct < 6.0 and y1_rev_growth_pct >= 18.0):
+        return "startup"
+    if y1_rev_growth_pct < 1.5 and y2_rev_growth_pct < 2.0:
+        return "decline"
+    if (
+        y1_rev_growth_pct >= 12.0
+        or (y1_rev_growth_pct >= 9.0 and eff_tax_pct < marginal_tax_pct * 0.55)
+        or nol_m > 0.0
+    ):
+        return "growth"
+    return "mature"
+
+
+def _tax_hold_years(stage: str, horizon_years: int) -> int:
+    if stage in ("startup", "growth"):
+        if horizon_years <= 4:
+            return 1
+        if horizon_years <= 6:
+            return 2
+        if horizon_years <= 9:
+            return 3
+        return min(horizon_years - 2, 4)
+    return 1
+
 
 _RATING_TO_SPREAD: dict[str, float] = {r: sp for _cov, r, sp in SYNTHETIC_RATING_TABLE}
 
@@ -2092,70 +2342,272 @@ def compute_simple_dcf_model(
     wacc_override_pct: float | None = None,
     term_g_override_pct: float | None = None,
 ) -> dict[str, Any]:
-    """Deterministic Simple DCF calculation (EBIT -> NOPAT -> Reinvestment -> FCFF -> Gordon TV)."""
+    """Lifecycle-aware Damodaran FCFF DCF engine.
+
+    Handles all 4 lifecycle stages (Startup/Pre-Profit, High Growth, Mature, Decline):
+    - Revenue -> EBIT Margin convergence (works seamlessly even when current EBIT < 0)
+    - NOL carryforward loss shield + linear tax convergence (effective tax -> statutory marginal tax)
+    - Marginal statutory tax rate strictly applied to after-tax Cost of Debt and Terminal Year
+    - Growth-tied Reinvestment (dRevenue / Sales-to-Capital) + Value-Driver TV (g / Terminal ROIC)
+    - Optional Beta/WACC maturation glidepath for high-beta Startup & Growth companies
+    """
+    stage = normalize_lifecycle_stage(
+        scenario.get("lifecycle_stage") or today.get("lifecycle_stage")
+    )
+    stage_meta = LIFECYCLE_STAGES[stage]
+
     price = max(0.01, float(today.get("current_price") or 100.0))
     mcap = max(0.01, float(today.get("market_cap_m") or (price * 100.0)))
     shares = mcap / price
     debt = max(0.0, float(today.get("total_debt_m") or 0.0))
     cash = max(0.0, float(today.get("cash_m") or 0.0))
-    ebit0 = float(today.get("ebit_ttm_m") or 100.0)
-    tax = max(0.0, min(0.60, float(today.get("effective_tax_rate_pct") or 19.0) / 100.0))
-    beta = max(0.1, float(today.get("beta") or 1.05))
-    rf = float(today.get("rf_pct") or 4.25) / 100.0
-    erp = float(today.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP) / 100.0
-    spread = max(0.0, float(today.get("credit_spread_pct") or 1.07)) / 100.0
 
-    ke = rf + beta * erp
+    rev0_raw = _safe_float(today.get("revenue_ttm_m"))
+    m0_raw = _safe_float(today.get("ebit_margin_ttm_pct"))
+    ebit0_raw = _safe_float(today.get("ebit_ttm_m"))
+    if rev0_raw is not None and rev0_raw > 0:
+        rev0 = float(rev0_raw)
+        if m0_raw is not None:
+            m0 = max(-0.80, min(0.80, float(m0_raw) / 100.0))
+        elif ebit0_raw is not None:
+            m0 = max(-0.80, min(0.80, float(ebit0_raw) / rev0))
+        else:
+            m0 = 0.20
+    else:
+        ebit_fb = float(ebit0_raw if ebit0_raw is not None else 100.0)
+        m0 = (
+            max(-0.80, min(0.80, float(m0_raw) / 100.0))
+            if (m0_raw is not None and abs(float(m0_raw)) > 0.2)
+            else (0.20 if ebit_fb >= 0 else -0.15)
+        )
+        rev0 = max(10.0, abs(ebit_fb) / max(0.05, abs(m0)))
+
+    t_eff_raw = _safe_float(today.get("effective_tax_rate_pct"))
+    t_eff = max(0.0, min(0.60, float(t_eff_raw if t_eff_raw is not None else 19.0) / 100.0))
+    t_marg_raw = _safe_float(today.get("marginal_tax_rate_pct"))
+    t_debt_shield = (
+        max(0.05, min(0.60, float(t_marg_raw) / 100.0))
+        if t_marg_raw is not None
+        else max(t_eff, 0.21)
+    )
+    t_term_raw = _safe_float(scenario.get("terminal_tax_rate_pct"))
+    if t_term_raw is None:
+        t_term_raw = _safe_float(today.get("target_tax_rate_pct"))
+    t_term = (
+        max(0.05, min(0.60, float(t_term_raw) / 100.0)) if t_term_raw is not None else t_debt_shield
+    )
+    t_marg = t_debt_shield
+    nol_rem = max(0.0, float(_safe_float(today.get("nol_carryforward_m")) or 0.0))
+
+    beta = max(0.25, float(_safe_float(today.get("beta")) or 1.05))
+    rf_raw = _safe_float(today.get("rf_pct"))
+    rf = float(rf_raw if rf_raw is not None else 4.25) / 100.0
+    erp_raw = _safe_float(today.get("erp_pct"))
+    erp = float(erp_raw if erp_raw is not None else DAMODARAN_US_IMPLIED_ERP) / 100.0
+    spread_raw = _safe_float(today.get("credit_spread_pct"))
+    spread = max(0.0, float(spread_raw if spread_raw is not None else 1.07)) / 100.0
+
+    # WACC uses marginal statutory tax rate for after-tax debt shield (Damodaran rule)
+    ke_0 = rf + beta * erp
     kd_pre = rf + spread
-    kd_after = kd_pre * (1.0 - tax)
+    kd_after = kd_pre * (1.0 - t_marg)
     tot = mcap + debt
     w_e = mcap / tot if tot > 0 else 1.0
     w_d = debt / tot if tot > 0 else 0.0
-    wacc = (
-        max(0.025, float(wacc_override_pct) / 100.0)
-        if wacc_override_pct is not None
-        else max(0.025, w_e * ke + w_d * kd_after)
-    )
+    wacc_0_base = max(0.03, w_e * ke_0 + w_d * kd_after)
 
-    n = max(3, min(15, int(round(float(scenario.get("horizon_years") or 6)))))
-    g1 = float(scenario.get("y1_ebit_growth_pct") or 8.0) / 100.0
-    g2 = float(scenario.get("y2_ebit_growth_pct") or 7.0) / 100.0
-    g3 = float(scenario.get("y3_to_n_ebit_growth_pct") or 5.0) / 100.0
-    reinv_rate = max(
-        0.0,
-        min(
-            0.95,
-            float(
-                scenario.get("reinvestment_rate_pct")
-                if scenario.get("reinvestment_rate_pct") is not None
-                else (today.get("reinvestment_rate_pct") or 25.0)
-            )
-            / 100.0,
-        ),
+    fade_wacc = (
+        bool(scenario["fade_wacc"])
+        if scenario.get("fade_wacc") is not None
+        else (
+            bool(scenario["fade_beta"])
+            if scenario.get("fade_beta") is not None
+            else bool(stage_meta["fade_beta"])
+        )
     )
+    if fade_wacc:
+        term_beta_cfg = _safe_float(scenario.get("terminal_beta"))
+        if term_beta_cfg is not None:
+            beta_term = max(0.50, min(2.00, float(term_beta_cfg)))
+        else:
+            beta_term = min(beta, float(stage_meta["target_beta"]))
+
+        term_sp_cfg = _safe_float(scenario.get("terminal_spread_pct"))
+        if term_sp_cfg is not None:
+            spread_term = max(0.0, min(0.15, float(term_sp_cfg) / 100.0))
+        else:
+            spread_term = min(spread, float(stage_meta["target_spread_pct"]) / 100.0)
+
+        term_dw_cfg = _safe_float(scenario.get("terminal_debt_weight_pct"))
+        if term_dw_cfg is not None:
+            w_d_term = max(0.0, min(0.60, float(term_dw_cfg) / 100.0))
+        else:
+            w_d_term = min(0.45, max(w_d, float(stage_meta["target_debt_weight_pct"]) / 100.0))
+    else:
+        beta_term = beta
+        spread_term = spread
+        w_d_term = w_d
+
+    w_e_term = 1.0 - w_d_term
+    ke_term = rf + beta_term * erp
+    kd_pre_term = rf + spread_term
+    kd_after_term = kd_pre_term * (1.0 - t_marg)
+    wacc_term_base = max(0.03, w_e_term * ke_term + w_d_term * kd_after_term)
+
+    if wacc_override_pct is not None:
+        w_ov = max(0.03, float(wacc_override_pct) / 100.0)
+        delta_w = w_ov - wacc_0_base
+        wacc_0 = w_ov
+        wacc_term = max(0.03, wacc_term_base + delta_w)
+    else:
+        delta_w = 0.0
+        wacc_0 = wacc_0_base
+        wacc_term = wacc_term_base
+
+    n = max(
+        3,
+        min(15, int(round(float(scenario.get("horizon_years") or stage_meta["default_horizon"])))),
+    )
+    g1_raw = _safe_float(scenario.get("y1_rev_growth_pct"))
+    if g1_raw is None:
+        g1_raw = _safe_float(scenario.get("y1_ebit_growth_pct"))
+    g2_raw = _safe_float(scenario.get("y2_rev_growth_pct"))
+    if g2_raw is None:
+        g2_raw = _safe_float(scenario.get("y2_ebit_growth_pct"))
+    g3_raw = _safe_float(scenario.get("y3_rev_growth_pct"))
+    if g3_raw is None:
+        g3_raw = _safe_float(scenario.get("y3_to_n_ebit_growth_pct"))
+    g1 = (g1_raw if g1_raw is not None else 8.0) / 100.0
+    g2 = (g2_raw if g2_raw is not None else 7.0) / 100.0
+    g3 = (g3_raw if g3_raw is not None else 5.0) / 100.0
+
+    m_tgt_raw = _safe_float(scenario.get("target_ebit_margin_pct"))
+    if m_tgt_raw is not None:
+        m_target = max(-0.20, min(0.75, float(m_tgt_raw) / 100.0))
+    else:
+        m_target = max(0.08, m0) if stage == "startup" else m0
+
+    stc_raw = _safe_float(scenario.get("sales_to_capital"))
+    if stc_raw is None:
+        stc_raw = _safe_float(today.get("sales_to_capital"))
+    sales_to_cap = max(0.35, min(10.0, float(stc_raw if stc_raw is not None else 2.2)))
+
     raw_g_term = (
         float(term_g_override_pct)
         if term_g_override_pct is not None
-        else float(scenario.get("terminal_growth_pct") or 2.5)
+        else float(
+            scenario.get("terminal_growth_pct")
+            if scenario.get("terminal_growth_pct") is not None
+            else (1.0 if stage == "decline" else 2.5)
+        )
     )
-    g_term = min(raw_g_term / 100.0, wacc - 0.005)
+    g_term = max(-0.02, min(raw_g_term / 100.0, rf, wacc_term - 0.005))
 
-    ebit_cur = ebit0
+    roic_raw = _safe_float(scenario.get("terminal_roic_pct"))
+    if roic_raw is not None:
+        roic_term = max(0.02, min(0.60, float(roic_raw) / 100.0))
+    else:
+        roic_term = max(
+            wacc_term + float(stage_meta["roic_spread_pct"]) / 100.0, max(0.04, g_term + 0.02)
+        )
+
+    hold_y = _tax_hold_years(stage, n)
+    conv_yr = max(2, min(n, int(round(n * float(stage_meta["margin_conv_ratio"])))))
+    half_y = max(1, n // 2)
+
+    rev_cur = rev0
+    cum_df = 1.0
     pv_explicit = 0.0
-    for yr in range(1, n + 1):
-        g = g1 if yr == 1 else (g2 if yr == 2 else g3)
-        ebit_cur = ebit_cur * (1.0 + g)
-        tax_amt = ebit_cur * tax if ebit_cur > 0 else 0.0
-        nopat = ebit_cur - tax_amt
-        reinv = nopat * reinv_rate if nopat > 0 else 0.0
-        fcff = nopat - reinv
-        pv_explicit += fcff / ((1.0 + wacc) ** yr)
+    schedule: list[dict[str, float | int]] = []
 
-    ebit_term = ebit_cur * (1.0 + g_term)
-    nopat_term = ebit_term - (ebit_term * tax if ebit_term > 0 else 0.0)
-    fcff_term = nopat_term - (nopat_term * reinv_rate if nopat_term > 0 else 0.0)
-    tv = fcff_term / max(0.005, wacc - g_term)
-    pv_tv = tv / ((1.0 + wacc) ** n)
+    for yr in range(1, n + 1):
+        if yr == 1:
+            g_t = g1
+        elif yr == 2:
+            g_t = g2
+        elif yr == 3:
+            g_t = g3
+        else:
+            frac_g = (yr - 3) / max(1, (n + 1) - 3)
+            g_t = g3 + frac_g * (g_term - g3)
+
+        prev_rev = rev_cur
+        rev_cur = max(1.0, rev_cur * (1.0 + g_t))
+        d_rev = rev_cur - prev_rev
+
+        if yr <= conv_yr:
+            m_t = m0 + (yr / conv_yr) * (m_target - m0)
+        else:
+            m_t = m_target
+        ebit_t = rev_cur * m_t
+
+        # Linear tax convergence from current effective tax -> target peer/steady-state tax rate
+        if yr <= hold_y:
+            base_tax_t = t_eff
+        else:
+            frac_t = (yr - hold_y) / max(1, n - hold_y)
+            base_tax_t = t_eff + frac_t * (t_term - t_eff)
+
+        # NOL carryforward loss shield
+        if ebit_t <= 0:
+            nol_rem += abs(ebit_t)
+            tax_amt = 0.0
+            applied_tax_pct = 0.0
+        else:
+            shield = min(ebit_t, nol_rem)
+            nol_rem -= shield
+            taxable = ebit_t - shield
+            tax_amt = taxable * base_tax_t
+            applied_tax_pct = (tax_amt / ebit_t) * 100.0
+
+        nopat_t = ebit_t - tax_amt
+        reinv_t = max(0.0, d_rev) / sales_to_cap
+        fcff_t = nopat_t - reinv_t
+
+        # Compounded year-by-year WACC (maturing Beta, Credit Spread, and D/(E+D) weight)
+        if yr <= half_y or not fade_wacc:
+            wacc_t = wacc_0
+        else:
+            frac_w = (yr - half_y) / max(1, n - half_y)
+            beta_t = beta + frac_w * (beta_term - beta)
+            spread_t = spread + frac_w * (spread_term - spread)
+            w_d_t = w_d + frac_w * (w_d_term - w_d)
+            ke_t = rf + beta_t * erp
+            kd_after_t = (rf + spread_t) * (1.0 - t_marg)
+            wacc_t = max(0.03, (1.0 - w_d_t) * ke_t + w_d_t * kd_after_t + delta_w)
+        cum_df = cum_df / (1.0 + wacc_t)
+        pv_t = fcff_t * cum_df
+        pv_explicit += pv_t
+
+        schedule.append(
+            {
+                "year": yr,
+                "rev_m": round(rev_cur, 1),
+                "growth_pct": round(g_t * 100.0, 1),
+                "ebit_margin_pct": round(m_t * 100.0, 1),
+                "ebit_m": round(ebit_t, 1),
+                "tax_rate_pct": round(applied_tax_pct, 1),
+                "tax_m": round(tax_amt, 1),
+                "nopat_m": round(nopat_t, 1),
+                "reinv_m": round(reinv_t, 1),
+                "fcff_m": round(fcff_t, 1),
+                "wacc_pct": round(wacc_t * 100.0, 2),
+                "discount_factor": round(cum_df, 4),
+                "pv_m": round(pv_t, 1),
+                "nol_end_m": round(nol_rem, 1),
+            }
+        )
+
+    # Terminal Year (N+1): peer/steady-state target tax & Value-Driver g/ROIC reinvestment
+    rev_term = rev_cur * (1.0 + g_term)
+    ebit_term = rev_term * m_target
+    tax_term = max(0.0, ebit_term) * t_term
+    nopat_term = ebit_term - tax_term
+    term_reinv_rate = max(0.0, min(0.90, max(0.0, g_term) / max(0.02, roic_term)))
+    reinv_term = max(0.0, nopat_term) * term_reinv_rate
+    fcff_term = nopat_term - reinv_term
+    tv = fcff_term / max(0.005, wacc_term - g_term)
+    pv_tv = tv * cum_df
 
     ev = pv_explicit + pv_tv
     equity_val = max(0.0, ev + cash - debt)
@@ -2163,16 +2615,43 @@ def compute_simple_dcf_model(
     upside = ((iv / price) - 1.0) * 100.0 if price > 0 else 0.0
 
     return {
-        "wacc_pct": round(wacc * 100.0, 2),
-        "ke_pct": round(ke * 100.0, 2),
+        "lifecycle_stage": stage,
+        "wacc_pct": round(wacc_0 * 100.0, 2),
+        "wacc_terminal_pct": round(wacc_term * 100.0, 2),
+        "ke_pct": round(ke_0 * 100.0, 2),
+        "ke_terminal_pct": round(ke_term * 100.0, 2),
         "kd_pretax_pct": round(kd_pre * 100.0, 2),
+        "kd_pretax_terminal_pct": round(kd_pre_term * 100.0, 2),
         "kd_aftertax_pct": round(kd_after * 100.0, 2),
+        "kd_aftertax_terminal_pct": round(kd_after_term * 100.0, 2),
+        "debt_weight_pct": round(w_d * 100.0, 1),
+        "debt_weight_terminal_pct": round(w_d_term * 100.0, 1),
+        "beta_terminal": round(beta_term, 2),
+        "spread_terminal_pct": round(spread_term * 100.0, 2),
+        "terminal_tax_rate_pct": round(t_term * 100.0, 1),
+        "terminal_reinv_rate_pct": round(term_reinv_rate * 100.0, 1),
         "pv_explicit_m": round(pv_explicit, 2),
         "pv_tv_m": round(pv_tv, 2),
         "ev_m": round(ev, 2),
         "equity_value_m": round(equity_val, 2),
         "intrinsic_value": round(iv, 2),
         "upside_pct": round(upside, 1),
+        "schedule": schedule,
+        "terminal_row": {
+            "rev_m": round(rev_term, 1),
+            "growth_pct": round(g_term * 100.0, 2),
+            "ebit_margin_pct": round(m_target * 100.0, 1),
+            "ebit_m": round(ebit_term, 1),
+            "tax_rate_pct": round(t_term * 100.0, 1),
+            "tax_m": round(tax_term, 1),
+            "nopat_m": round(nopat_term, 1),
+            "reinv_m": round(reinv_term, 1),
+            "fcff_m": round(fcff_term, 1),
+            "tv_m": round(tv, 1),
+            "wacc_pct": round(wacc_term * 100.0, 2),
+            "discount_factor": round(cum_df, 4),
+            "pv_m": round(pv_tv, 1),
+        },
     }
 
 
@@ -2182,9 +2661,11 @@ def compute_simple_sensitivity_3x3(
     """Build a compact 3x3 sensitivity table (WACC +/- 1.0% vs Terminal g +/- 0.5%)."""
     base = compute_simple_dcf_model(today, scenario)
     base_w = float(base["wacc_pct"])
-    base_g = min(float(scenario.get("terminal_growth_pct") or 2.5), base_w - 0.5)
+    base_g = min(
+        float(scenario.get("terminal_growth_pct") or 2.5), float(base["wacc_terminal_pct"]) - 0.5
+    )
     w_vals = [round(max(3.5, base_w - 1.0), 2), round(base_w, 2), round(base_w + 1.0, 2)]
-    g_vals = [round(max(0.5, base_g - 0.5), 2), round(base_g, 2), round(base_g + 0.5, 2)]
+    g_vals = [round(max(0.0, base_g - 0.5), 2), round(base_g, 2), round(base_g + 0.5, 2)]
     matrix: list[list[dict[str, float]]] = []
     for wv in w_vals:
         row: list[dict[str, float]] = []
@@ -2201,6 +2682,14 @@ def compute_simple_sensitivity_3x3(
 
 
 _TODAY_COMPARE_FIELDS: tuple[dict[str, Any], ...] = (
+    {
+        "field": "lifecycle_stage",
+        "en": "Lifecycle Stage",
+        "pl": "Faza rozwoju spółki",
+        "unit": "",
+        "kind": "str",
+        "tol": 0.0,
+    },
     {
         "field": "market_cap_m",
         "en": "Market Cap (E)",
@@ -2226,6 +2715,22 @@ _TODAY_COMPARE_FIELDS: tuple[dict[str, Any], ...] = (
         "tol": 0.06,
     },
     {
+        "field": "revenue_ttm_m",
+        "en": "Revenue (TTM)",
+        "pl": "Przychody (TTM)",
+        "unit": "M",
+        "kind": "rel",
+        "tol": 0.05,
+    },
+    {
+        "field": "ebit_margin_ttm_pct",
+        "en": "Current EBIT Margin",
+        "pl": "Dzisiejsza marża EBIT",
+        "unit": "%",
+        "kind": "abs",
+        "tol": 2.0,
+    },
+    {
         "field": "ebit_ttm_m",
         "en": "Current EBIT (TTM)",
         "pl": "Dzisiejszy EBIT (TTM)",
@@ -2235,11 +2740,27 @@ _TODAY_COMPARE_FIELDS: tuple[dict[str, Any], ...] = (
     },
     {
         "field": "effective_tax_rate_pct",
-        "en": "Effective Tax Rate",
-        "pl": "Efektywna stopa podatkowa",
+        "en": "Effective Tax Rate (Now)",
+        "pl": "Efektywna stopa podatkowa (dziś)",
         "unit": "%",
         "kind": "abs",
         "tol": 2.0,
+    },
+    {
+        "field": "marginal_tax_rate_pct",
+        "en": "Target Tax Rate (Peers)",
+        "pl": "Podatek docelowy (branża / peers)",
+        "unit": "%",
+        "kind": "abs",
+        "tol": 2.0,
+    },
+    {
+        "field": "nol_carryforward_m",
+        "en": "NOL Tax-Loss Carryforward",
+        "pl": "Strata podatkowa (NOL)",
+        "unit": "M",
+        "kind": "abs",
+        "tol": 25.0,
     },
     {
         "field": "beta",
@@ -2282,12 +2803,12 @@ _TODAY_COMPARE_FIELDS: tuple[dict[str, Any], ...] = (
         "tol": 0.25,
     },
     {
-        "field": "reinvestment_rate_pct",
-        "en": "Historical Reinvestment Rate",
-        "pl": "Historyczna stopa reinwestycji",
-        "unit": "%",
+        "field": "sales_to_capital",
+        "en": "Sales-to-Capital Ratio",
+        "pl": "Wskaźnik Sales / Capital",
+        "unit": "x",
         "kind": "abs",
-        "tol": 4.5,
+        "tol": 0.45,
     },
 )
 
@@ -2340,11 +2861,19 @@ def _dual_dcf_json_schema() -> dict[str, Any]:
         "properties": {
             "label": {"type": "string"},
             "horizon_years": {"type": "integer"},
-            "y1_ebit_growth_pct": {"type": "number"},
-            "y2_ebit_growth_pct": {"type": "number"},
-            "y3_to_n_ebit_growth_pct": {"type": "number"},
-            "reinvestment_rate_pct": {"type": "number"},
+            "y1_rev_growth_pct": {"type": "number"},
+            "y2_rev_growth_pct": {"type": "number"},
+            "y3_rev_growth_pct": {"type": "number"},
+            "target_ebit_margin_pct": {"type": "number"},
+            "sales_to_capital": {"type": "number"},
             "terminal_growth_pct": {"type": "number"},
+            "terminal_roic_pct": {"type": "number"},
+            "terminal_tax_rate_pct": {"type": "number"},
+            "fade_beta": {"type": "boolean"},
+            "terminal_beta": {"type": "number"},
+            "terminal_spread_pct": {"type": "number"},
+            "terminal_debt_weight_pct": {"type": "number"},
+            "probability_pct": {"type": "number"},
             "horizon_rationale": {"type": "string"},
             "assumptions_rationale": {"type": "string"},
             "key_drivers": {"type": "array", "items": {"type": "string"}},
@@ -2352,11 +2881,14 @@ def _dual_dcf_json_schema() -> dict[str, Any]:
         "required": [
             "label",
             "horizon_years",
-            "y1_ebit_growth_pct",
-            "y2_ebit_growth_pct",
-            "y3_to_n_ebit_growth_pct",
-            "reinvestment_rate_pct",
+            "y1_rev_growth_pct",
+            "y2_rev_growth_pct",
+            "y3_rev_growth_pct",
+            "target_ebit_margin_pct",
+            "sales_to_capital",
             "terminal_growth_pct",
+            "terminal_roic_pct",
+            "probability_pct",
             "horizon_rationale",
             "assumptions_rationale",
             "key_drivers",
@@ -2365,21 +2897,34 @@ def _dual_dcf_json_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "properties": {
+            "lifecycle_stage": {
+                "type": "string",
+                "enum": ["startup", "growth", "mature", "decline"],
+            },
+            "lifecycle_rationale": {"type": "string"},
             "today_data": {
                 "type": "object",
                 "properties": {
+                    "lifecycle_stage": {
+                        "type": "string",
+                        "enum": ["startup", "growth", "mature", "decline"],
+                    },
                     "current_price": {"type": "number"},
                     "market_cap_m": {"type": "number"},
                     "total_debt_m": {"type": "number"},
                     "cash_m": {"type": "number"},
+                    "revenue_ttm_m": {"type": "number"},
+                    "ebit_margin_ttm_pct": {"type": "number"},
                     "ebit_ttm_m": {"type": "number"},
                     "effective_tax_rate_pct": {"type": "number"},
+                    "marginal_tax_rate_pct": {"type": "number"},
+                    "nol_carryforward_m": {"type": "number"},
                     "beta": {"type": "number"},
                     "rf_pct": {"type": "number"},
                     "erp_pct": {"type": "number"},
                     "credit_rating": {"type": "string"},
                     "credit_spread_pct": {"type": "number"},
-                    "reinvestment_rate_pct": {"type": "number"},
+                    "sales_to_capital": {"type": "number"},
                     "data_notes": {"type": "string"},
                 },
                 "required": [
@@ -2387,14 +2932,17 @@ def _dual_dcf_json_schema() -> dict[str, Any]:
                     "market_cap_m",
                     "total_debt_m",
                     "cash_m",
-                    "ebit_ttm_m",
+                    "revenue_ttm_m",
+                    "ebit_margin_ttm_pct",
                     "effective_tax_rate_pct",
+                    "marginal_tax_rate_pct",
+                    "nol_carryforward_m",
                     "beta",
                     "rf_pct",
                     "erp_pct",
                     "credit_rating",
                     "credit_spread_pct",
-                    "reinvestment_rate_pct",
+                    "sales_to_capital",
                 ],
             },
             "sources": {
@@ -2414,8 +2962,20 @@ def _dual_dcf_json_schema() -> dict[str, Any]:
                 },
                 "required": ["bear", "neutral", "bull"],
             },
+            "most_likely_scenario": {
+                "type": "string",
+                "enum": ["bear", "neutral", "bull"],
+            },
+            "probability_rationale": {"type": "string"},
         },
-        "required": ["today_data", "scenarios"],
+        "required": [
+            "lifecycle_stage",
+            "lifecycle_rationale",
+            "today_data",
+            "scenarios",
+            "most_likely_scenario",
+            "probability_rationale",
+        ],
     }
 
 
@@ -2428,6 +2988,12 @@ def _normalize_single_dual_dcf(
     extra_sources: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     td_raw = raw.get("today_data") if isinstance(raw.get("today_data"), dict) else {}
+    stage = normalize_lifecycle_stage(
+        raw.get("lifecycle_stage")
+        or td_raw.get("lifecycle_stage")
+        or yahoo_today.get("lifecycle_stage")
+    )
+    stage_meta = LIFECYCLE_STAGES[stage]
     rating_clean, rating_spread = _spread_for_rating(
         str(td_raw.get("credit_rating") or yahoo_today.get("credit_rating") or "A"),
         fallback=float(yahoo_today.get("credit_spread_pct") or 1.07),
@@ -2436,7 +3002,79 @@ def _normalize_single_dual_dcf(
     spread_final = round(
         max(0.3, min(15.0, spread_val if spread_val is not None else rating_spread)), 2
     )
+
+    rev_raw = _safe_float(td_raw.get("revenue_ttm_m"))
+    if rev_raw is None or rev_raw <= 0:
+        rev_raw = _safe_float(yahoo_today.get("revenue_ttm_m"))
+    ebit_raw = _safe_float(td_raw.get("ebit_ttm_m"))
+    margin_raw = _safe_float(td_raw.get("ebit_margin_ttm_pct"))
+    if rev_raw is None or rev_raw <= 0:
+        ebit_fb = (
+            ebit_raw if ebit_raw is not None else float(yahoo_today.get("ebit_ttm_m") or 500.0)
+        )
+        rev_raw = max(100.0, abs(ebit_fb) * 5.0)
+    if margin_raw is None:
+        if ebit_raw is not None and rev_raw > 0:
+            margin_raw = (ebit_raw / rev_raw) * 100.0
+        else:
+            margin_raw = float(yahoo_today.get("ebit_margin_ttm_pct") or 20.0)
+    margin_clean = round(max(-75.0, min(75.0, margin_raw)), 2)
+    ebit_clean = (
+        round(ebit_raw, 1) if ebit_raw is not None else round(rev_raw * margin_clean / 100.0, 1)
+    )
+
+    eff_raw = _safe_float(td_raw.get("effective_tax_rate_pct"))
+    yahoo_eff_raw = _safe_float(yahoo_today.get("effective_tax_rate_pct"))
+    eff_tax = round(
+        max(
+            0.0,
+            min(
+                55.0,
+                eff_raw
+                if eff_raw is not None
+                else (yahoo_eff_raw if yahoo_eff_raw is not None else 19.0),
+            ),
+        ),
+        2,
+    )
+    marg_raw = _safe_float(td_raw.get("marginal_tax_rate_pct"))
+    yahoo_marg_raw = _safe_float(yahoo_today.get("marginal_tax_rate_pct"))
+    marg_tax = round(
+        max(
+            5.0,
+            min(
+                55.0,
+                marg_raw
+                if marg_raw is not None
+                else (yahoo_marg_raw if yahoo_marg_raw is not None else 25.0),
+            ),
+        ),
+        1,
+    )
+    nol_raw = _safe_float(td_raw.get("nol_carryforward_m"))
+    nol_clean = round(
+        max(
+            0.0,
+            nol_raw if nol_raw is not None else float(yahoo_today.get("nol_carryforward_m") or 0.0),
+        ),
+        1,
+    )
+    stc_raw = _safe_float(td_raw.get("sales_to_capital"))
+    stc_clean = round(
+        max(
+            0.35,
+            min(
+                10.0,
+                stc_raw
+                if stc_raw is not None
+                else float(yahoo_today.get("sales_to_capital") or 2.2),
+            ),
+        ),
+        2,
+    )
+
     today_clean: dict[str, Any] = {
+        "lifecycle_stage": stage,
         "current_price": round(
             max(
                 0.01,
@@ -2471,24 +3109,12 @@ def _normalize_single_dual_dcf(
             ),
             1,
         ),
-        "ebit_ttm_m": round(
-            _safe_float(td_raw.get("ebit_ttm_m"))
-            if td_raw.get("ebit_ttm_m") is not None
-            else float(yahoo_today.get("ebit_ttm_m") or 500.0),
-            1,
-        ),
-        "effective_tax_rate_pct": round(
-            max(
-                0.0,
-                min(
-                    55.0,
-                    _safe_float(td_raw.get("effective_tax_rate_pct"))
-                    if td_raw.get("effective_tax_rate_pct") is not None
-                    else float(yahoo_today.get("effective_tax_rate_pct") or 19.0),
-                ),
-            ),
-            1,
-        ),
+        "revenue_ttm_m": round(rev_raw, 1),
+        "ebit_margin_ttm_pct": margin_clean,
+        "ebit_ttm_m": ebit_clean,
+        "effective_tax_rate_pct": eff_tax,
+        "marginal_tax_rate_pct": marg_tax,
+        "nol_carryforward_m": nol_clean,
         "beta": round(
             max(
                 0.3,
@@ -2519,6 +3145,7 @@ def _normalize_single_dual_dcf(
         ),
         "credit_rating": rating_clean,
         "credit_spread_pct": spread_final,
+        "sales_to_capital": stc_clean,
         "reinvestment_rate_pct": round(
             max(
                 0.0,
@@ -2537,10 +3164,11 @@ def _normalize_single_dual_dcf(
     rf_cap = float(today_clean["rf_pct"])
     raw_sc = raw.get("scenarios") if isinstance(raw.get("scenarios"), dict) else {}
     clean_scenarios: dict[str, dict[str, Any]] = {}
+    base_h = int(stage_meta["default_horizon"])
     defaults_map = {
-        "bear": ("Bearish", 4, 2.0, 2.0, 2.0, min(2.0, rf_cap)),
-        "neutral": ("Neutral", 6, 8.0, 7.0, 5.5, min(2.5, rf_cap)),
-        "bull": ("Bullish", 9, 14.0, 12.0, 9.5, min(3.2, rf_cap)),
+        "bear": ("Bearish", max(3, base_h - 2), 2.0, 2.0, 2.0, min(2.0, rf_cap)),
+        "neutral": ("Neutral", base_h, 8.0, 7.0, 5.5, min(2.5, rf_cap)),
+        "bull": ("Bullish", min(15, base_h + 3), 14.0, 12.0, 9.5, min(3.2, rf_cap)),
     }
     for key in ("bear", "neutral", "bull"):
         item = raw_sc.get(key) if isinstance(raw_sc.get(key), dict) else {}
@@ -2549,70 +3177,123 @@ def _normalize_single_dual_dcf(
         d_lbl, d_h, d_g1, d_g2, d_g3, d_gt = defaults_map[key]
         h_raw = _safe_float(item.get("horizon_years"))
         horizon = max(3, min(15, int(round(h_raw)))) if h_raw is not None else d_h
-        reinv_sc = _safe_float(item.get("reinvestment_rate_pct"))
+
+        g1_v = _safe_float(item.get("y1_rev_growth_pct"))
+        if g1_v is None:
+            g1_v = _safe_float(item.get("y1_ebit_growth_pct"))
+        g2_v = _safe_float(item.get("y2_rev_growth_pct"))
+        if g2_v is None:
+            g2_v = _safe_float(item.get("y2_ebit_growth_pct"))
+        g3_v = _safe_float(item.get("y3_rev_growth_pct"))
+        if g3_v is None:
+            g3_v = _safe_float(item.get("y3_to_n_ebit_growth_pct"))
+
+        g1_c = round(max(-40.0, min(90.0, g1_v if g1_v is not None else d_g1)), 1)
+        g2_c = round(max(-35.0, min(75.0, g2_v if g2_v is not None else d_g2)), 1)
+        g3_c = round(max(-20.0, min(55.0, g3_v if g3_v is not None else d_g3)), 1)
+
+        tm_v = _safe_float(item.get("target_ebit_margin_pct"))
+        default_tm = max(12.0, margin_clean) if stage == "startup" else margin_clean
+        tm_c = round(max(-15.0, min(72.0, tm_v if tm_v is not None else default_tm)), 1)
+
+        sc_stc = _safe_float(item.get("sales_to_capital"))
+        stc_sc = round(max(0.35, min(10.0, sc_stc if sc_stc is not None else stc_clean)), 2)
+
+        gt_v = _safe_float(item.get("terminal_growth_pct"))
+        gt_min = 0.0 if stage == "decline" else 0.5
+        gt_c = round(max(gt_min, min(rf_cap, gt_v if gt_v is not None else d_gt)), 2)
+
+        roic_v = _safe_float(item.get("terminal_roic_pct"))
+        roic_default = round(max(9.0, 9.0 + float(stage_meta["roic_spread_pct"])), 1)
+        roic_c = round(max(4.0, min(45.0, roic_v if roic_v is not None else roic_default)), 1)
+
+        fade_b = (
+            bool(item["fade_wacc"])
+            if item.get("fade_wacc") is not None
+            else (
+                bool(item["fade_beta"])
+                if item.get("fade_beta") is not None
+                else bool(stage_meta["fade_beta"])
+            )
+        )
+        t_beta_v = _safe_float(item.get("terminal_beta"))
+        t_beta_c = round(
+            max(
+                0.5,
+                min(
+                    2.0,
+                    t_beta_v
+                    if t_beta_v is not None
+                    else min(today_clean["beta"], float(stage_meta["target_beta"])),
+                ),
+            ),
+            2,
+        )
+        t_sp_v = _safe_float(item.get("terminal_spread_pct"))
+        t_sp_c = round(
+            max(
+                0.0,
+                min(
+                    15.0,
+                    t_sp_v
+                    if t_sp_v is not None
+                    else min(
+                        today_clean["credit_spread_pct"], float(stage_meta["target_spread_pct"])
+                    ),
+                ),
+            ),
+            2,
+        )
+        cur_tot_cap = float(today_clean["market_cap_m"]) + float(today_clean["total_debt_m"])
+        cur_dw_pct = (
+            (float(today_clean["total_debt_m"]) / cur_tot_cap) * 100.0 if cur_tot_cap > 0 else 0.0
+        )
+        t_dw_v = _safe_float(item.get("terminal_debt_weight_pct"))
+        default_dw = (
+            min(45.0, max(cur_dw_pct, float(stage_meta["target_debt_weight_pct"])))
+            if fade_b
+            else cur_dw_pct
+        )
+        t_dw_c = round(max(0.0, min(60.0, t_dw_v if t_dw_v is not None else default_dw)), 1)
+
+        t_tax_v = _safe_float(item.get("terminal_tax_rate_pct"))
+        t_tax_c = round(
+            max(
+                5.0,
+                min(
+                    55.0,
+                    t_tax_v if t_tax_v is not None else float(today_clean["marginal_tax_rate_pct"]),
+                ),
+            ),
+            1,
+        )
+
+        prob_raw = _safe_float(item.get("probability_pct"))
+        default_prob = {"bear": 25.0, "neutral": 50.0, "bull": 25.0}[key]
+        prob_c = max(0.0, min(100.0, prob_raw if prob_raw is not None else default_prob))
+
         sc_obj: dict[str, Any] = {
             "label": str(item.get("label") or d_lbl),
+            "lifecycle_stage": stage,
             "horizon_years": horizon,
-            "y1_ebit_growth_pct": round(
-                max(
-                    -40.0,
-                    min(
-                        80.0,
-                        _safe_float(item.get("y1_ebit_growth_pct"))
-                        if item.get("y1_ebit_growth_pct") is not None
-                        else d_g1,
-                    ),
-                ),
-                1,
-            ),
-            "y2_ebit_growth_pct": round(
-                max(
-                    -35.0,
-                    min(
-                        70.0,
-                        _safe_float(item.get("y2_ebit_growth_pct"))
-                        if item.get("y2_ebit_growth_pct") is not None
-                        else d_g2,
-                    ),
-                ),
-                1,
-            ),
-            "y3_to_n_ebit_growth_pct": round(
-                max(
-                    -20.0,
-                    min(
-                        50.0,
-                        _safe_float(item.get("y3_to_n_ebit_growth_pct"))
-                        if item.get("y3_to_n_ebit_growth_pct") is not None
-                        else d_g3,
-                    ),
-                ),
-                1,
-            ),
-            "reinvestment_rate_pct": round(
-                max(
-                    0.0,
-                    min(
-                        90.0,
-                        reinv_sc
-                        if reinv_sc is not None
-                        else float(today_clean["reinvestment_rate_pct"]),
-                    ),
-                ),
-                1,
-            ),
-            "terminal_growth_pct": round(
-                max(
-                    0.5,
-                    min(
-                        rf_cap,
-                        _safe_float(item.get("terminal_growth_pct"))
-                        if item.get("terminal_growth_pct") is not None
-                        else d_gt,
-                    ),
-                ),
-                2,
-            ),
+            "y1_rev_growth_pct": g1_c,
+            "y2_rev_growth_pct": g2_c,
+            "y3_rev_growth_pct": g3_c,
+            # Keep backward-compatible aliases for legacy UI/archive consumers
+            "y1_ebit_growth_pct": g1_c,
+            "y2_ebit_growth_pct": g2_c,
+            "y3_to_n_ebit_growth_pct": g3_c,
+            "target_ebit_margin_pct": tm_c,
+            "sales_to_capital": stc_sc,
+            "terminal_growth_pct": gt_c,
+            "terminal_roic_pct": roic_c,
+            "terminal_tax_rate_pct": t_tax_c,
+            "fade_beta": fade_b,
+            "fade_wacc": fade_b,
+            "terminal_beta": t_beta_c,
+            "terminal_spread_pct": t_sp_c,
+            "terminal_debt_weight_pct": t_dw_c,
+            "probability_pct": round(prob_c, 1),
             "horizon_rationale": str(item.get("horizon_rationale") or "").strip()[:480],
             "assumptions_rationale": str(item.get("assumptions_rationale") or "").strip()[:560],
             "key_drivers": [
@@ -2620,8 +3301,36 @@ def _normalize_single_dual_dcf(
             ],
         }
         val = compute_simple_dcf_model(today_clean, sc_obj)
-        sc_obj["valuation"] = val
+        sc_obj["valuation"] = {
+            k: v for k, v in val.items() if k not in ("schedule", "terminal_row")
+        }
         clean_scenarios[key] = sc_obj
+
+    # Normalize scenario probabilities so bear + neutral + bull strictly sum to 100.0%
+    prob_sum = sum(
+        float(clean_scenarios[k]["probability_pct"]) for k in ("bear", "neutral", "bull")
+    )
+    if prob_sum <= 0:
+        for k, dv in (("bear", 25.0), ("neutral", 50.0), ("bull", 25.0)):
+            clean_scenarios[k]["probability_pct"] = dv
+    else:
+        scaled = {
+            k: round((float(clean_scenarios[k]["probability_pct"]) / prob_sum) * 100.0, 1)
+            for k in ("bear", "neutral", "bull")
+        }
+        top_k = max(("bear", "neutral", "bull"), key=lambda x: scaled[x])
+        rem = round(100.0 - sum(scaled.values()), 1)
+        scaled[top_k] = round(max(0.0, scaled[top_k] + rem), 1)
+        for k in ("bear", "neutral", "bull"):
+            clean_scenarios[k]["probability_pct"] = scaled[k]
+
+    ml_raw = str(raw.get("most_likely_scenario") or "").strip().lower()
+    if ml_raw not in ("bear", "neutral", "bull"):
+        ml_raw = max(
+            ("bear", "neutral", "bull"),
+            key=lambda x: float(clean_scenarios[x]["probability_pct"]),
+        )
+    prob_rationale = str(raw.get("probability_rationale") or "").strip()[:520]
 
     sensitivity = compute_simple_sensitivity_3x3(today_clean, clean_scenarios["neutral"])
 
@@ -2643,11 +3352,104 @@ def _normalize_single_dual_dcf(
     return {
         "id": model_id,
         "label": model_label,
+        "lifecycle_stage": stage,
+        "lifecycle_rationale": str(raw.get("lifecycle_rationale") or "").strip()[:420],
         "today_data": today_clean,
         "wacc_pct": clean_scenarios["neutral"]["valuation"]["wacc_pct"],
+        "wacc_terminal_pct": clean_scenarios["neutral"]["valuation"]["wacc_terminal_pct"],
         "scenarios": clean_scenarios,
+        "most_likely_scenario": ml_raw,
+        "probability_rationale": prob_rationale,
         "sensitivity": sensitivity,
         "sources": sources,
+    }
+
+
+def compute_dual_dcf_consensus(
+    models: list[dict[str, Any]], current_price: float
+) -> dict[str, Any]:
+    """Compute cross-model averages per scenario (Bear/Neutral/Bull), expected IV, and top probability call."""
+    px = max(0.01, float(current_price or 100.0))
+    sc_summary: dict[str, dict[str, Any]] = {}
+    for sk in ("bear", "neutral", "bull"):
+        ivs: list[float] = []
+        probs: list[float] = []
+        for m in models:
+            sc = (m.get("scenarios") or {}).get(sk) or {}
+            iv = _safe_float((sc.get("valuation") or {}).get("intrinsic_value"))
+            if iv is not None:
+                ivs.append(round(iv, 2))
+            pr = _safe_float(sc.get("probability_pct"))
+            if pr is not None:
+                probs.append(round(pr, 1))
+        avg_iv = round(sum(ivs) / len(ivs), 2) if ivs else 0.0
+        avg_prob = (
+            round(sum(probs) / len(probs), 1) if probs else (50.0 if sk == "neutral" else 25.0)
+        )
+        avg_up = round(((avg_iv / px) - 1.0) * 100.0, 1) if avg_iv > 0 else 0.0
+        sc_summary[sk] = {
+            "avg_iv": avg_iv,
+            "avg_upside_pct": avg_up,
+            "avg_probability_pct": avg_prob,
+            "model_ivs": ivs,
+            "model_probs": probs,
+        }
+
+    # Ensure averaged probabilities sum exactly to 100.0%
+    p_tot = sum(sc_summary[k]["avg_probability_pct"] for k in ("bear", "neutral", "bull"))
+    if p_tot > 0:
+        for k in ("bear", "neutral", "bull"):
+            sc_summary[k]["avg_probability_pct"] = round(
+                (sc_summary[k]["avg_probability_pct"] / p_tot) * 100.0, 1
+            )
+        top_p = max(("bear", "neutral", "bull"), key=lambda x: sc_summary[x]["avg_probability_pct"])
+        rem_p = round(
+            100.0 - sum(sc_summary[k]["avg_probability_pct"] for k in ("bear", "neutral", "bull")),
+            1,
+        )
+        sc_summary[top_p]["avg_probability_pct"] = round(
+            max(0.0, sc_summary[top_p]["avg_probability_pct"] + rem_p), 1
+        )
+
+    expected_iv = round(
+        sum(
+            (sc_summary[k]["avg_probability_pct"] / 100.0) * sc_summary[k]["avg_iv"]
+            for k in ("bear", "neutral", "bull")
+        ),
+        2,
+    )
+    expected_up = round(((expected_iv / px) - 1.0) * 100.0, 1) if expected_iv > 0 else 0.0
+
+    model_picks: list[dict[str, Any]] = []
+    for m in models:
+        sc_map = m.get("scenarios") or {}
+        ml = str(m.get("most_likely_scenario") or "").strip().lower()
+        if ml not in ("bear", "neutral", "bull"):
+            ml = max(
+                ("bear", "neutral", "bull"),
+                key=lambda x: float((sc_map.get(x) or {}).get("probability_pct") or 0.0),
+            )
+        ml_prob = round(float((sc_map.get(ml) or {}).get("probability_pct") or 0.0), 1)
+        model_picks.append(
+            {
+                "id": str(m.get("id") or ""),
+                "label": str(m.get("label") or m.get("id") or ""),
+                "most_likely": ml,
+                "probability_pct": ml_prob,
+                "rationale": str(m.get("probability_rationale") or "").strip(),
+            }
+        )
+
+    top_sc = max(("bear", "neutral", "bull"), key=lambda x: sc_summary[x]["avg_probability_pct"])
+    unique_picks = {p["most_likely"] for p in model_picks}
+    return {
+        "scenarios": sc_summary,
+        "expected_iv": expected_iv,
+        "expected_upside_pct": expected_up,
+        "most_likely_scenario": top_sc,
+        "most_likely_probability_pct": sc_summary[top_sc]["avg_probability_pct"],
+        "models_agree_on_most_likely": len(unique_picks) == 1 if model_picks else True,
+        "model_picks": model_picks,
     }
 
 
@@ -2681,22 +3483,53 @@ def generate_dcf_dual_ai(
         dcf_inputs.get("market_cap_m")
         or (price * float(dcf_inputs.get("diluted_shares_m") or 100.0))
     )
-    ebit0 = float(
-        dcf_inputs.get("ebit_ttm_m")
-        if dcf_inputs.get("ebit_ttm_m") is not None
-        else (
-            float(dcf_inputs.get("revenue_ttm_m") or 1000.0)
-            * float(dcf_inputs.get("ebit_margin_ttm_pct") or 20.0)
-            / 100.0
+    rev0 = _safe_float(dcf_inputs.get("revenue_ttm_m"))
+    margin0 = _safe_float(dcf_inputs.get("ebit_margin_ttm_pct"))
+    ebit0 = _safe_float(dcf_inputs.get("ebit_ttm_m"))
+    if rev0 is None or rev0 <= 0:
+        if ebit0 is not None and margin0 and abs(margin0) > 0.5:
+            rev0 = abs(ebit0) / (abs(margin0) / 100.0)
+        else:
+            rev0 = max(100.0, abs(ebit0 or 500.0) * 5.0)
+    if margin0 is None:
+        margin0 = ((ebit0 / rev0) * 100.0) if (ebit0 is not None and rev0 > 0) else 20.0
+    if ebit0 is None:
+        ebit0 = rev0 * margin0 / 100.0
+    c_code = str(dcf_inputs.get("country_code") or "US").upper()
+    sec_str = str(dcf_inputs.get("sector") or "Unknown")
+    eff_t_raw = _safe_float(dcf_inputs.get("effective_tax_rate_pct"))
+    eff_t = round(eff_t_raw if eff_t_raw is not None else 19.0, 2)
+    peer_t_default = sector_peer_tax_rate(sec_str, c_code)
+    marg_t_raw = _safe_float(dcf_inputs.get("marginal_tax_rate_pct"))
+    marg_t = round(marg_t_raw if marg_t_raw is not None else peer_t_default, 1)
+    nol0 = round(max(0.0, float(dcf_inputs.get("nol_carryforward_m") or 0.0)), 1)
+    stage_init = normalize_lifecycle_stage(
+        dcf_inputs.get("lifecycle_stage")
+        or classify_company_lifecycle(
+            ebit_margin_pct=margin0,
+            y1_rev_growth_pct=float(
+                dcf_inputs.get("y1_rev_growth_pct") or dcf_inputs.get("y1_g") or 8.0
+            ),
+            y2_rev_growth_pct=float(
+                dcf_inputs.get("y2_rev_growth_pct") or dcf_inputs.get("y2_g") or 7.0
+            ),
+            eff_tax_pct=eff_t,
+            marginal_tax_pct=marg_t,
+            nol_m=nol0,
         )
     )
     yahoo_today: dict[str, Any] = {
+        "lifecycle_stage": stage_init,
         "current_price": round(price, 2),
         "market_cap_m": round(mcap, 1),
         "total_debt_m": round(float(dcf_inputs.get("total_debt_m") or 0.0), 1),
         "cash_m": round(float(dcf_inputs.get("cash_m") or 0.0), 1),
+        "revenue_ttm_m": round(rev0, 1),
+        "ebit_margin_ttm_pct": round(margin0, 2),
         "ebit_ttm_m": round(ebit0, 1),
-        "effective_tax_rate_pct": round(float(dcf_inputs.get("effective_tax_rate_pct") or 19.0), 1),
+        "effective_tax_rate_pct": eff_t,
+        "marginal_tax_rate_pct": marg_t,
+        "nol_carryforward_m": nol0,
         "beta": round(float(dcf_inputs.get("beta") or 1.05), 2),
         "rf_pct": round(float(dcf_inputs.get("rf_pct") or 4.25), 2),
         "erp_pct": round(float(dcf_inputs.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP), 2),
@@ -2704,6 +3537,7 @@ def generate_dcf_dual_ai(
         "credit_spread_pct": round(
             float(dcf_inputs.get("spread_pct") or dcf_inputs.get("credit_spread_pct") or 1.07), 2
         ),
+        "sales_to_capital": round(float(dcf_inputs.get("sales_to_capital") or 2.2), 2),
         "reinvestment_rate_pct": round(
             float(dcf_inputs.get("reinv_pct") or dcf_inputs.get("reinvestment_rate_pct") or 25.0),
             1,
@@ -2711,7 +3545,7 @@ def generate_dcf_dual_ai(
     }
 
     lang_rule = (
-        "Write 100% of every text field (label, horizon_rationale, assumptions_rationale, key_drivers, data_notes) "
+        "Write 100% of every text field (lifecycle_rationale, label, horizon_rationale, assumptions_rationale, probability_rationale, key_drivers, data_notes) "
         "in crisp, natural Polish (Polski)."
         if is_pl
         else "Write 100% of every text field in crisp, institutional English."
@@ -2722,7 +3556,7 @@ def generate_dcf_dual_ai(
         "company_name": cname,
         "sector": dcf_inputs.get("sector"),
         "currency": dcf_inputs.get("currency") or "USD",
-        "country": dcf_inputs.get("country_code") or "US",
+        "country": c_code,
         "yahoo_reference_today_data": yahoo_today,
     }
     if radar_item:
@@ -2734,22 +3568,26 @@ def generate_dcf_dual_ai(
         }
 
     prompt_text = (
-        "You are an independent institutional equity analyst building a transparent Simple FCFF DCF valuation "
-        "(EBIT -> NOPAT = EBIT*(1-tax) -> FCFF = NOPAT*(1-reinvestment_rate) -> Gordon Growth TV).\n"
-        "Use ONLY search_web (at most 2 quick, targeted searches) to independently verify latest TTM EBIT, "
-        "total debt, cash, market cap, credit rating/spread, beta, Damodaran ERP, effective tax rate, and "
-        "analyst growth/capex expectations from official filings (10-K/10-Q/IR) and public consensus. "
+        "You are an independent institutional equity analyst trained in Aswath Damodaran's lifecycle DCF framework "
+        "(Revenue -> EBIT Margin convergence -> NOL loss shield + Tax Rate convergence from current Effective Tax to long-run Peer/Industry Effective Tax -> "
+        "Reinvestment = dRevenue / Sales-to-Capital -> Value-Driver Terminal Value where Terminal Reinvestment = g / Terminal ROIC).\n"
+        "Use ONLY search_web (at most 2 quick, targeted searches) to independently verify latest TTM Revenue, EBIT margin, "
+        "total debt, cash, market cap, credit rating/spread, beta, Damodaran ERP, current effective tax rate, domestic/global peer effective tax rates, "
+        "any NOL tax-loss carryforwards (from 10-K/10-Q/IR), and analyst growth/margin consensus. "
         "NEVER call browser tools, read_url_content, subagents, or local file tools.\n\n"
         "CRITICAL RULES:\n"
-        "1. In 'today_data', report your independently verified current figures (in millions of the company's reporting currency). "
-        "If Yahoo's reference number differs from the latest official filing, report the official filing figure and explain briefly in 'data_notes'.\n"
-        "2. Build 3 distinct scenarios: 'bear' (Bearish), 'neutral' (Neutral), and 'bull' (Bullish).\n"
-        "3. DO NOT use rigid 5/7/10 year boxes! Choose the exact 'horizon_years' (any integer 3..15) when Terminal Year "
-        "occurs for EACH scenario independently, grounded in this company's lifecycle, historical industry cycles, "
-        "capex/patent/competitive runway, and historical fade rates of similar peers. Explain WHY in 'horizon_rationale'.\n"
-        "4. Justify growth rates, reinvestment rate (% of NOPAT), and terminal growth g (strictly <= Rf) in 'assumptions_rationale'.\n"
-        "5. Ensure Bear < Neutral < Bull for growth/valuation and keep each rationale concise (2-3 sentences).\n"
-        f"6. {lang_rule}\n\n"
+        "1. First classify 'lifecycle_stage' into one of: 'startup' (young/pre-profit or negative/tiny EBIT), 'growth' (fast-scaling profitable company, often with temporarily low effective tax due to NOL/R&D/SBC credits like Palantir), 'mature' (stable compounder), or 'decline' (flat/shrinking sales). Justify briefly in 'lifecycle_rationale'.\n"
+        "2. In 'today_data', report independently verified current figures (in millions). Always distinguish 'effective_tax_rate_pct' (actual current tax rate, e.g. 1.4% if shielded by NOL/R&D/SBC) from 'marginal_tax_rate_pct' (the realistic long-run TARGET effective tax rate grounded in the average effective tax rate of domestic/global industry peers — NOT blindly the flat 25% statutory rate, unless the company is too unique to benchmark against peers!). Also weigh durable company-specific structural incentives (e.g. persistent R&D tax credits, patent-box/IP regimes, or US federal/defense government programs for companies like Palantir) based on how credible you judge their persistence, and report 'nol_carryforward_m' if applicable.\n"
+        "3. Build 3 distinct lifecycle-appropriate scenarios: 'bear' (Bearish), 'neutral' (Neutral), and 'bull' (Bullish). Set 'terminal_tax_rate_pct' per scenario reflecting your conviction (e.g. Bear = full peer/statutory tax normalization; Neutral = peer average effective tax adjusted only for credible durable credits; Bull = lower steady-state tax if government/R&D incentives realistically endure).\n"
+        "4. DO NOT use rigid 5/7/10 year boxes! Choose the exact 'horizon_years' (any integer 3..15) when Terminal Year "
+        "occurs for EACH scenario independently, grounded in this company's lifecycle, historical industry cycles, and fade rates of similar peers. Explain WHY in 'horizon_rationale'.\n"
+        "5. For 'startup' or 'growth' companies, model realistic Revenue growth fade (y1_rev_growth_pct, y2_rev_growth_pct, y3_rev_growth_pct), "
+        "operating margin expansion/normalization ('target_ebit_margin_pct'), 'sales_to_capital', 'terminal_roic_pct', and gradual WACC maturation ('fade_beta': true) across all three drivers without extreme jumps: "
+        "matured 'terminal_beta' (~1.00-1.15), tighter 'terminal_spread_pct' as credit rating improves, and realistic mature 'terminal_debt_weight_pct' (D/(E+D) ~10-20% as debt capacity rises). "
+        "For 'decline', keep horizon short and 'terminal_roic_pct' near WACC.\n"
+        "6. Assign realistic 'probability_pct' to each scenario ('bear', 'neutral', 'bull') summing strictly to 100, select 'most_likely_scenario', and justify your probability call concisely in 'probability_rationale'.\n"
+        "7. Ensure Bear < Neutral < Bull for growth/margins/valuation and terminal_growth_pct <= rf_pct.\n"
+        f"8. {lang_rule}\n\n"
         f"COMPANY_CONTEXT:\n{json.dumps(context_payload, ensure_ascii=False, separators=(',', ':'))}"
     )
 
@@ -2812,6 +3650,7 @@ def generate_dcf_dual_ai(
             "today_discrepancies": [],
             "yahoo_today": yahoo_today,
             "consensus_today": single["today_data"],
+            "consensus_summary": compute_dual_dcf_consensus([single], price),
             "warnings": [],
         }
 
@@ -2873,12 +3712,17 @@ def generate_dcf_dual_ai(
             "market_cap_m",
             "total_debt_m",
             "cash_m",
+            "revenue_ttm_m",
+            "ebit_margin_ttm_pct",
             "ebit_ttm_m",
             "effective_tax_rate_pct",
+            "marginal_tax_rate_pct",
+            "nol_carryforward_m",
             "beta",
             "rf_pct",
             "erp_pct",
             "credit_spread_pct",
+            "sales_to_capital",
             "reinvestment_rate_pct",
         ):
             va = _safe_float(res_a["today_data"].get(fk))
@@ -2886,7 +3730,16 @@ def generate_dcf_dual_ai(
             if va is not None and vb is not None:
                 dec = (
                     2
-                    if fk in ("beta", "rf_pct", "erp_pct", "credit_spread_pct", "current_price")
+                    if fk
+                    in (
+                        "beta",
+                        "rf_pct",
+                        "erp_pct",
+                        "credit_spread_pct",
+                        "current_price",
+                        "sales_to_capital",
+                        "effective_tax_rate_pct",
+                    )
                     else 1
                 )
                 consensus_today[fk] = round((va + vb) / 2.0, dec)
@@ -2904,6 +3757,7 @@ def generate_dcf_dual_ai(
         "today_discrepancies": discrepancies,
         "yahoo_today": yahoo_today,
         "consensus_today": consensus_today,
+        "consensus_summary": compute_dual_dcf_consensus(model_results, price),
         "warnings": warnings,
     }
 
@@ -2916,9 +3770,10 @@ def build_demo_dual_dcf(
     rating: str = "AA",
     spread_pct: float = 0.70,
     reinv_rate_pct: float = 22.0,
+    lifecycle_stage: str | None = None,
     language: str = "en",
 ) -> dict[str, Any]:
-    """Deterministic offline Dual-Model DCF preview (Neon XHigh vs Opus 5.5 High + discrepancies)."""
+    """Deterministic offline Lifecycle-Aware Dual-Model DCF preview (Neon XHigh vs Opus 5.5)."""
     is_pl = str(language).lower().startswith("pl")
     sym = dcf_in.symbol
     rf = float(dcf_in.rf_pct)
@@ -2926,44 +3781,133 @@ def build_demo_dual_dcf(
     g2 = float(dcf_in.y2_rev_growth_pct)
     g3 = float(dcf_in.y3_rev_growth_pct)
     gt = min(float(dcf_in.terminal_growth_pct), rf - 0.5)
+    m0 = float(dcf_in.ebit_margin_ttm_pct)
+    m_tgt = float(dcf_in.target_ebit_margin_pct)
+    stc = float(dcf_in.sales_to_capital)
+    roic = float(dcf_in.terminal_roic_pct)
+    stage = normalize_lifecycle_stage(
+        lifecycle_stage
+        or classify_company_lifecycle(
+            ebit_margin_pct=m0,
+            y1_rev_growth_pct=g1,
+            y2_rev_growth_pct=g2,
+            eff_tax_pct=float(dcf_in.effective_tax_rate_pct),
+            marginal_tax_pct=float(dcf_in.marginal_tax_rate_pct),
+        )
+    )
+    stage_m = LIFECYCLE_STAGES[stage]
+    fade_b = stage in ("startup", "growth")
+    t_beta = (
+        round(min(float(dcf_in.beta), float(stage_m["target_beta"])), 2)
+        if fade_b
+        else round(float(dcf_in.beta), 2)
+    )
+    t_spread = (
+        round(min(float(spread_pct), float(stage_m["target_spread_pct"])), 2)
+        if fade_b
+        else round(float(spread_pct), 2)
+    )
+    cur_dw = (
+        (float(dcf_in.total_debt_m) / (float(market_cap_m) + float(dcf_in.total_debt_m))) * 100.0
+        if (float(market_cap_m) + float(dcf_in.total_debt_m)) > 0
+        else 0.0
+    )
+    t_dw = (
+        round(min(45.0, max(cur_dw, float(stage_m["target_debt_weight_pct"]))), 1)
+        if fade_b
+        else round(cur_dw, 1)
+    )
 
     yahoo_today = {
+        "lifecycle_stage": stage,
         "current_price": round(dcf_in.current_price, 2),
         "market_cap_m": round(market_cap_m, 1),
         "total_debt_m": round(dcf_in.total_debt_m, 1),
         "cash_m": round(dcf_in.cash_m, 1),
+        "revenue_ttm_m": round(dcf_in.revenue_ttm_m, 1),
+        "ebit_margin_ttm_pct": round(m0, 2),
         "ebit_ttm_m": round(ebit_ttm_m, 1),
-        "effective_tax_rate_pct": round(dcf_in.effective_tax_rate_pct, 1),
+        "effective_tax_rate_pct": round(dcf_in.effective_tax_rate_pct, 2),
+        "marginal_tax_rate_pct": round(dcf_in.marginal_tax_rate_pct, 1),
+        "nol_carryforward_m": 0.0,
         "beta": round(dcf_in.beta, 2),
         "rf_pct": round(rf, 2),
         "erp_pct": round(dcf_in.erp_pct, 2),
         "credit_rating": rating,
         "credit_spread_pct": round(spread_pct, 2),
+        "sales_to_capital": round(stc, 2),
         "reinvestment_rate_pct": round(reinv_rate_pct, 1),
     }
 
     neon_today = dict(yahoo_today)
     opus_today = dict(yahoo_today)
     if sym == "KO.US":
-        neon_today["ebit_ttm_m"] = round(ebit_ttm_m * 1.05, 1)
-        opus_today["ebit_ttm_m"] = round(ebit_ttm_m * 0.95, 1)
+        neon_today["ebit_margin_ttm_pct"] = round(m0 + 1.4, 2)
+        neon_today["ebit_ttm_m"] = round(
+            dcf_in.revenue_ttm_m * neon_today["ebit_margin_ttm_pct"] / 100.0, 1
+        )
+        opus_today["ebit_margin_ttm_pct"] = round(m0 - 1.4, 2)
+        opus_today["ebit_ttm_m"] = round(
+            dcf_in.revenue_ttm_m * opus_today["ebit_margin_ttm_pct"] / 100.0, 1
+        )
         opus_today["beta"] = round(dcf_in.beta + 0.16, 2)
         neon_today["data_notes"] = (
-            "Skorygowany zysk operacyjny (comparable non-GAAP EBIT) wg ostatniego 10-K."
+            "Skorygowana marża operacyjna non-GAAP wg ostatniego raportu 10-K; podatek zbiega do 25%."
             if is_pl
-            else "Comparable non-GAAP operating EBIT from latest 10-K filing."
+            else "Comparable non-GAAP operating margin from latest 10-K; tax converges to 25% marginal."
         )
         opus_today["data_notes"] = (
-            "Ścisły księgowy GAAP EBIT oraz 3-letnia beta uwzględniająca wrażliwość na stopy."
+            "Ścisła księgowa marża GAAP oraz 3-letnia beta uwzględniająca wrażliwość na stopy."
             if is_pl
-            else "Strict GAAP EBIT and 3-year levered beta reflecting interest-rate sensitivity."
+            else "Strict GAAP operating margin and 3-year levered beta reflecting rate sensitivity."
         )
 
-    is_fast = g1 >= 12.0
+    is_fast = stage in ("startup", "growth")
     n_bear, n_neu, n_bull = (6, 9, 12) if is_fast else (4, 6, 8)
     o_bear, o_neu, o_bull = (5, 8, 11) if is_fast else (4, 6, 9)
+    n_probs = (20.0, 50.0, 30.0) if is_fast else (20.0, 60.0, 20.0)
+    o_probs = (25.0, 55.0, 20.0) if is_fast else (25.0, 55.0, 20.0)
+    peer_tax = round(float(dcf_in.marginal_tax_rate_pct), 1)
+    c_stat_tax = float(
+        COUNTRY_RISK_PROFILES.get(dcf_in.country_code, COUNTRY_RISK_PROFILES["US"])[
+            "marginal_tax_pct"
+        ]
+    )
+    tax_bear = round(min(c_stat_tax, peer_tax + 2.5), 1)
+    tax_neu = peer_tax
+    tax_bull = round(max(12.0, peer_tax - (2.0 if is_fast else 1.0)), 1)
+    neon_prob_rat = (
+        "Największe prawdopodobieństwo (50%) przypisano scenariuszowi Neutral — bieżący portfel zamówień i skala działalności wspierają stabilne wygaszanie wzrostu, przy asymetrii ryzyk po stronie Bullish (30%) w przypadku utrzymania przewagi marżowej."
+        if (is_pl and is_fast)
+        else (
+            "Scenariusz Neutral (60%) najlepiej odzwierciedla dojrzałą pozycję rynkową, przewidywalność przepływów pieniężnych i symetryczny bilans ryzyk makroekonomicznych."
+            if is_pl
+            else (
+                "Neutral carries the highest weight (50%) as backlog visibility supports orderly growth fade, with a secondary tilt toward Bullish (30%) if operating leverage persists longer than historical peers."
+                if is_fast
+                else "Neutral carries the highest weight (60%) given mature cash-flow stability, resilient pricing power, and balanced upside/downside macro risks."
+            )
+        )
+    )
+    opus_prob_rat = (
+        "Scenariusz Neutral (55%) jest najbardziej prawdopodobny wobec stopniowej normalizacji tempa wzrostu i stawki podatkowej; wyższa waga Bearish (25%) uwzględnia ryzyko presji konkurencyjnej i cyklicznego spowolnienia nakładów."
+        if (is_pl and is_fast)
+        else (
+            "Scenariusz Neutral (55%) pozostaje bazowym wyborem przy stabilnych marżach i strukturze finansowania, natomiast waga Bearish (25%) odzwierciedla ryzyko presji kosztowej i niższego popytu."
+            if is_pl
+            else (
+                "Neutral is most probable (55%) as top-line growth and effective tax rates normalize over the cycle, while a 25% Bearish weight reflects competitive and capex-cycle sensitivity."
+                if is_fast
+                else "Neutral is the primary call (55%) on predictable cash generation and stable capital structure, with a 25% Bearish weight guarding against margin or volume headwinds."
+            )
+        )
+    )
 
     neon_raw = {
+        "lifecycle_stage": stage,
+        "lifecycle_rationale": "",
+        "most_likely_scenario": "neutral",
+        "probability_rationale": neon_prob_rat,
         "today_data": neon_today,
         "sources": [
             {"title": f"{dcf_in.company_name} — Form 10-K & IR Guidance (Demo)", "url": ""},
@@ -2973,42 +3917,58 @@ def build_demo_dual_dcf(
             "bear": {
                 "label": "Bearish",
                 "horizon_years": n_bear,
-                "y1_ebit_growth_pct": round(max(-5.0, g1 - 3.5), 1),
-                "y2_ebit_growth_pct": round(max(-2.0, g2 - 3.0), 1),
-                "y3_to_n_ebit_growth_pct": round(max(1.5, g3 - 3.0), 1),
-                "reinvestment_rate_pct": round(min(75.0, reinv_rate_pct + 7.0), 1),
+                "probability_pct": n_probs[0],
+                "y1_rev_growth_pct": round(max(-5.0, g1 - 3.5), 1),
+                "y2_rev_growth_pct": round(max(-2.0, g2 - 3.0), 1),
+                "y3_rev_growth_pct": round(max(1.5, g3 - 3.0), 1),
+                "target_ebit_margin_pct": round(max(4.0, m_tgt - 3.5), 1),
+                "sales_to_capital": round(max(0.8, stc * 0.85), 2),
                 "terminal_growth_pct": round(max(1.5, gt - 0.5), 2),
+                "terminal_roic_pct": round(max(8.5, roic - 2.0), 1),
+                "terminal_tax_rate_pct": tax_bear,
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
-                    f"Rok terminalny już w roku {n_bear}: historyczne spowolnienia w sektorze "
+                    f"Rok terminalny w roku {n_bear}: historyczne spowolnienia w sektorze "
                     f"{dcf_in.sector} przy presji marż szybko sprowadzają wzrost do tempa PKB."
                     if is_pl
-                    else f"Terminal year hits early in Year {n_bear}: historical downturns in {dcf_in.sector} compress excess growth back to GDP pace rapidly."
+                    else f"Terminal year in Year {n_bear}: historical downturns in {dcf_in.sector} compress excess growth back to GDP pace rapidly."
                 ),
                 "assumptions_rationale": (
-                    "Wolniejszy popyt i wyższe nakłady CapEx podnoszą stopę reinwestycji oraz ograniczają wzrost EBIT."
+                    "Wolniejszy wzrost przychodów, niższa docelowa marża EBIT i wyższe zapotrzebowanie na kapitał w słabszej fazie cyklu."
                     if is_pl
-                    else "Softer demand and defensive CapEx lift reinvestment needs while capping EBIT expansion."
+                    else "Slower revenue scaling, lower steady-state EBIT margin, and higher capital intensity in a softer cycle."
                 ),
                 "key_drivers": (
                     [
                         "Presja cenowa i wolniejszy wzrost wolumenów",
-                        "Wyższa kapitałochłonność utrzymania udziału",
+                        "Wyższa kapitałochłonność wzrostu",
                     ]
                     if is_pl
                     else [
                         "Pricing pressure and slower volume growth",
-                        "Higher capital intensity to defend share",
+                        "Higher capital intensity",
                     ]
                 ),
             },
             "neutral": {
                 "label": "Neutral",
                 "horizon_years": n_neu,
-                "y1_ebit_growth_pct": round(g1, 1),
-                "y2_ebit_growth_pct": round(g2, 1),
-                "y3_to_n_ebit_growth_pct": round(g3, 1),
-                "reinvestment_rate_pct": round(reinv_rate_pct, 1),
+                "probability_pct": n_probs[1],
+                "y1_rev_growth_pct": round(g1, 1),
+                "y2_rev_growth_pct": round(g2, 1),
+                "y3_rev_growth_pct": round(g3, 1),
+                "target_ebit_margin_pct": round(m_tgt, 1),
+                "sales_to_capital": round(stc, 2),
                 "terminal_growth_pct": round(gt, 2),
+                "terminal_roic_pct": round(roic, 1),
+                "terminal_tax_rate_pct": tax_neu,
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
                     f"Rok terminalny w roku {n_neu}: odpowiada historycznej długości cyklu wygaszania przewagi "
                     "konkurencyjnej dla globalnych liderów w tej kategorii."
@@ -3016,30 +3976,38 @@ def build_demo_dual_dcf(
                     else f"Terminal year in Year {n_neu}: matches the historical competitive-advantage fade period for established category leaders."
                 ),
                 "assumptions_rationale": (
-                    "Konsensus na lata 1–2 oraz stabilne wygaszanie EBIT przy historycznej konwersji NOPAT na gotówkę."
+                    "Konsensus przychodów na lata 1–2 ze stopniowym wygaszaniem wzrostu, normalizacją stopy podatkowej i dojrzewaniem kosztu kapitału."
                     if is_pl
-                    else "Consensus Years 1–2 trajectory followed by steady EBIT moderation at historical cash conversion."
+                    else "Consensus Years 1–2 revenue trajectory fading smoothly alongside tax normalization and gradual WACC maturation."
                 ),
                 "key_drivers": (
                     [
                         "Utrzymanie siły cenowej i dyscypliny kosztów",
-                        "Stabilna konwersja NOPAT na wolną gotówkę FCFF",
+                        "Efektywna konwersja przyrostu przychodów",
                     ]
                     if is_pl
                     else [
                         "Sustained pricing power and cost discipline",
-                        "Consistent NOPAT-to-FCFF conversion",
+                        "Capital-efficient incremental revenue scaling",
                     ]
                 ),
             },
             "bull": {
                 "label": "Bullish",
                 "horizon_years": n_bull,
-                "y1_ebit_growth_pct": round(g1 + 3.0, 1),
-                "y2_ebit_growth_pct": round(g2 + 2.8, 1),
-                "y3_to_n_ebit_growth_pct": round(g3 + 2.5, 1),
-                "reinvestment_rate_pct": round(max(6.0, reinv_rate_pct - 3.5), 1),
+                "probability_pct": n_probs[2],
+                "y1_rev_growth_pct": round(g1 + 3.0, 1),
+                "y2_rev_growth_pct": round(g2 + 2.8, 1),
+                "y3_rev_growth_pct": round(g3 + 2.5, 1),
+                "target_ebit_margin_pct": round(min(68.0, m_tgt + 3.0), 1),
+                "sales_to_capital": round(min(6.0, stc * 1.15), 2),
                 "terminal_growth_pct": round(min(rf, gt + 0.5), 2),
+                "terminal_roic_pct": round(roic + 2.5, 1),
+                "terminal_tax_rate_pct": tax_bull,
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
                     f"Wydłużony horyzont do roku {n_bull}: trwała przewaga skali i ekspansja nowych linii "
                     "historycznie pozwalają liderom rosnąć powyżej PKB przez ponad dekadę."
@@ -3047,23 +4015,30 @@ def build_demo_dual_dcf(
                     else f"Extended runway to Year {n_bull}: durable scale advantages and adjacent expansion historically sustain above-GDP growth longer."
                 ),
                 "assumptions_rationale": (
-                    "Dźwignia operacyjna i poprawa miksu marżowego pozwalają szybciej skalować EBIT przy niższych reinwestycjach."
+                    "Dźwignia operacyjna podnosi docelową marżę EBIT i efektywność kapitału mimo normalizacji stawki podatkowej."
                     if is_pl
-                    else "Operating leverage and richer product mix accelerate EBIT with lower incremental reinvestment."
+                    else "Operating leverage lifts steady-state EBIT margin and capital turnover even after full statutory tax normalization."
                 ),
                 "key_drivers": (
                     [
                         "Ekspansja wysokomarżowych segmentów",
-                        "Rosnący udział rynkowy i silna dźwignia operacyjna",
+                        "Trwała przewaga ROIC nad WACC w fazie dojrzałej",
                     ]
                     if is_pl
-                    else ["High-margin mix expansion", "Market share gains with operating leverage"]
+                    else [
+                        "High-margin mix expansion",
+                        "Durable terminal ROIC spread over WACC",
+                    ]
                 ),
             },
         },
     }
 
     opus_raw = {
+        "lifecycle_stage": stage,
+        "lifecycle_rationale": "",
+        "most_likely_scenario": "neutral",
+        "probability_rationale": opus_prob_rat,
         "today_data": opus_today,
         "sources": [
             {
@@ -3076,11 +4051,19 @@ def build_demo_dual_dcf(
             "bear": {
                 "label": "Bearish",
                 "horizon_years": o_bear,
-                "y1_ebit_growth_pct": round(max(-6.0, g1 - 4.2), 1),
-                "y2_ebit_growth_pct": round(max(-3.0, g2 - 3.6), 1),
-                "y3_to_n_ebit_growth_pct": round(max(1.0, g3 - 3.5), 1),
-                "reinvestment_rate_pct": round(min(80.0, reinv_rate_pct + 9.0), 1),
+                "probability_pct": o_probs[0],
+                "y1_rev_growth_pct": round(max(-6.0, g1 - 4.2), 1),
+                "y2_rev_growth_pct": round(max(-3.0, g2 - 3.6), 1),
+                "y3_rev_growth_pct": round(max(1.0, g3 - 3.5), 1),
+                "target_ebit_margin_pct": round(max(3.5, m_tgt - 4.5), 1),
+                "sales_to_capital": round(max(0.75, stc * 0.80), 2),
                 "terminal_growth_pct": round(max(1.5, gt - 0.6), 2),
+                "terminal_roic_pct": round(max(8.0, roic - 2.5), 1),
+                "terminal_tax_rate_pct": tax_bear,
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
                     f"Szybsza normalizacja w roku {o_bear}: historycznie spółki o dużej skali przychodów "
                     "rzadko bronią ponadrynkowego wzrostu w czasie cyklicznego spowolnienia."
@@ -3088,58 +4071,77 @@ def build_demo_dual_dcf(
                     else f"Faster normalization by Year {o_bear}: historically large revenue bases mean-revert quickly during macro slowdowns."
                 ),
                 "assumptions_rationale": (
-                    "Bardziej konserwatywne założenie marżowe i wyższe zapotrzebowanie na kapitał w słabszym cyklu."
+                    "Konserwatywna ścieżka marżowa, pełna konwergencja podatkowa oraz niższa efektywność inwestycji w słabszym cyklu."
                     if is_pl
-                    else "Conservative operating margin path with elevated reinvestment needs during cyclical softness."
+                    else "Conservative margin path, full tax normalization, and softer capital turnover during cyclical slowdowns."
                 ),
                 "key_drivers": (
                     [
                         "Szybsza saturacja rynków bazowych",
-                        "Wyższe koszty utrzymania pozycji rynkowej",
+                        "Normalizacja podatku i wyższe nakłady obronne",
                     ]
                     if is_pl
                     else [
                         "Faster core-market saturation",
-                        "Rising customer acquisition and retention costs",
+                        "Tax normalization and defensive reinvestment",
                     ]
                 ),
             },
             "neutral": {
                 "label": "Neutral",
                 "horizon_years": o_neu,
-                "y1_ebit_growth_pct": round(max(1.0, g1 - 0.6), 1),
-                "y2_ebit_growth_pct": round(max(1.0, g2 - 0.5), 1),
-                "y3_to_n_ebit_growth_pct": round(max(1.5, g3 - 0.6), 1),
-                "reinvestment_rate_pct": round(min(80.0, reinv_rate_pct + 2.0), 1),
+                "probability_pct": o_probs[1],
+                "y1_rev_growth_pct": round(max(1.0, g1 - 0.6), 1),
+                "y2_rev_growth_pct": round(max(1.0, g2 - 0.5), 1),
+                "y3_rev_growth_pct": round(max(1.5, g3 - 0.6), 1),
+                "target_ebit_margin_pct": round(max(4.0, m_tgt - 1.0), 1),
+                "sales_to_capital": round(max(0.8, stc * 0.95), 2),
                 "terminal_growth_pct": round(max(1.5, gt - 0.15), 2),
+                "terminal_roic_pct": round(max(8.5, roic - 0.5), 1),
+                "terminal_tax_rate_pct": round(min(c_stat_tax, tax_neu + 0.5), 1),
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
-                    f"Rok terminalny w roku {o_neu}: zgodny z historyczną medianą wygaszania wzrostu zysku "
-                    "operacyjnego dla dojrzałych spółek z szeroką fosą."
+                    f"Rok terminalny w roku {o_neu}: zgodny z historyczną medianą wygaszania wzrostu "
+                    "dla spółek na tym etapie cyklu życia."
                     if is_pl
-                    else f"Terminal year in Year {o_neu}: aligns with the historical median fade period for wide-moat global compounders."
+                    else f"Terminal year in Year {o_neu}: aligns with the historical median fade period for companies at this lifecycle stage."
                 ),
                 "assumptions_rationale": (
-                    "Zdyscyplinowana ścieżka EBIT zakotwiczona w długoterminowej średniej historycznej bez nadmiernego optymizmu."
+                    "Zdyscyplinowana trajektoria przychodów i marży EBIT ze zbieżnością podatku do średniej rówieśników z branży oraz dojrzałym WACC."
                     if is_pl
-                    else "Disciplined EBIT trajectory anchored to long-term historical averages and conservative terminal growth."
+                    else "Disciplined revenue and EBIT margin trajectory converging to sector peer effective tax and mature WACC."
                 ),
                 "key_drivers": (
                     [
-                        "Przewidywalny wzrost organiczny",
-                        "Konserwatywna stopa reinwestycji pod utrzymanie przewagi",
+                        "Przewidywalne wygaszanie wzrostu przychodów",
+                        "Ostrożny bufor reinwestycyjny i zbieżność podatkowa",
                     ]
                     if is_pl
-                    else ["Predictable organic compounding", "Conservative reinvestment buffer"]
+                    else [
+                        "Orderly revenue growth fade",
+                        "Conservative reinvestment and tax convergence",
+                    ]
                 ),
             },
             "bull": {
                 "label": "Bullish",
                 "horizon_years": o_bull,
-                "y1_ebit_growth_pct": round(g1 + 2.2, 1),
-                "y2_ebit_growth_pct": round(g2 + 2.0, 1),
-                "y3_to_n_ebit_growth_pct": round(g3 + 1.8, 1),
-                "reinvestment_rate_pct": round(max(8.0, reinv_rate_pct - 2.0), 1),
+                "probability_pct": o_probs[2],
+                "y1_rev_growth_pct": round(g1 + 2.2, 1),
+                "y2_rev_growth_pct": round(g2 + 2.0, 1),
+                "y3_rev_growth_pct": round(g3 + 1.8, 1),
+                "target_ebit_margin_pct": round(min(66.0, m_tgt + 2.0), 1),
+                "sales_to_capital": round(min(6.0, stc * 1.10), 2),
                 "terminal_growth_pct": round(min(rf, gt + 0.35), 2),
+                "terminal_roic_pct": round(roic + 2.0, 1),
+                "terminal_tax_rate_pct": round(max(12.0, tax_bull + 0.5), 1),
+                "fade_beta": fade_b,
+                "terminal_beta": t_beta,
+                "terminal_spread_pct": t_spread,
+                "terminal_debt_weight_pct": t_dw,
                 "horizon_rationale": (
                     f"Horyzont {o_bull} lat: przy utrzymaniu fosy i ekspansji geograficznej spółka może "
                     "bronić ponadprzeciętnego zwrotu z kapitału dłużej niż średnia branżowa."
@@ -3147,19 +4149,19 @@ def build_demo_dual_dcf(
                     else f"Year {o_bull} terminal horizon: sustained moat and international runway can defend excess returns longer than peers."
                 ),
                 "assumptions_rationale": (
-                    "Silna generacja wolnej gotówki przy umiarkowanych nakładach inwestycyjnych oraz wyższa trajektoria EBIT."
+                    "Silna generacja wolnej gotówki przy wysokiej efektywności kapitałowej i utrzymaniu części strukturalnych ulg podatkowych."
                     if is_pl
-                    else "Strong free cash generation on modest incremental reinvestment with resilient EBIT compounding."
+                    else "Strong free cash flow conversion on resilient capital efficiency with partial retention of structural tax incentives."
                 ),
                 "key_drivers": (
                     [
                         "Trwała przewaga marki / technologii",
-                        "Wyższa efektywność kapitałowa niż wycenia rynek",
+                        "Wyższa docelowa marża EBIT i ROIC",
                     ]
                     if is_pl
                     else [
                         "Durable brand / technology moat",
-                        "Higher capital efficiency than market prices in",
+                        "Higher steady-state EBIT margin and ROIC",
                     ]
                 ),
             },
@@ -3193,5 +4195,6 @@ def build_demo_dual_dcf(
         "today_discrepancies": diffs,
         "yahoo_today": yahoo_today,
         "consensus_today": yahoo_today,
+        "consensus_summary": compute_dual_dcf_consensus([m_neon, m_opus], dcf_in.current_price),
         "warnings": [],
     }

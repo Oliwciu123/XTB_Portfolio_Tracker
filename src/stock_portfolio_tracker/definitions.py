@@ -319,18 +319,23 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
             f"{_frac(_v('r', 'p', bar=True) + ' &minus; ' + _v('r', 'f') + ' / 252', _v('&sigma;', 'p'))}",
         ),
         explanation=(
-            "Measures how much annualized return you earn for each unit of total volatility "
-            "(both upside surges and downside drops), using a 0% baseline risk-free rate by default. "
+            "Measures how much annualized excess return above the currency-matched risk-free rate "
+            r"\(r_f\) (NBP reference rate for PLN, US 3M T-Bill for USD, ECB deposit rate for EUR) "
+            "you earn for each unit of total volatility (both upside surges and downside drops). "
             "Higher values indicate more efficient compensation for the risk taken."
         ),
         example=(
-            "A portfolio delivering a +15% annualized return with 12% annualized volatility "
-            "(at r_f = 0%) achieves a Sharpe ratio of 15% / 12% = 1.25."
+            r"A PLN portfolio delivering a +15% annualized return with 12% annualized volatility "
+            r"above \(r_f\) = 3.75% achieves a Sharpe ratio of (15% − 3.75%) / 12% = 0.94."
         ),
         ranges=(
-            MetricRange("< 0.0", "Negative — portfolio lost value on a time-weighted basis", "neg"),
             MetricRange(
-                "0.0 – 1.0", "Sub-optimal to modest return per unit of volatility", "neutral"
+                "< 0.0",
+                "Negative — portfolio trailed the risk-free rate on a time-weighted basis",
+                "neg",
+            ),
+            MetricRange(
+                "0.0 – 1.0", "Sub-optimal to modest excess return per unit of volatility", "neutral"
             ),
             MetricRange("1.0 – 2.0", "Good — strong risk-adjusted performance", "pos"),
             MetricRange("> 2.0", "Excellent — exceptional return relative to volatility", "pos"),
@@ -339,28 +344,29 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
     "sortino": MetricDefinition(
         key="sortino",
         title="Sortino Ratio",
-        formula="Sortino = sqrt(252) * mean(r_excess) / sqrt((1 / N) * sum_{t=1..N} min(r_t, 0)^2)",
+        formula="Sortino = sqrt(252) * (mean(r_p) - r_f / 252) / sqrt((1 / N) * sum_{t=1..N} min(r_t - r_f / 252, 0)^2)",
         formula_html=_eq(
             _t("Sortino"),
-            _frac(
-                f"{_sqrt('252')} &middot; {_v('r', 'excess', bar=True)}",
+            f"{_sqrt('252')} &middot; "
+            + _frac(
+                f"{_v('r', 'p', bar=True)} &minus; {_v('r', 'f')} / 252",
                 _sqrt(
                     f"{_frac('1', _v('N'))} {_bigop('&sum;', 't=1', 'N')} "
-                    f"{_t('min')}{_paren(_v('r', 't,excess') + ', 0')}<sup>2</sup>"
+                    f"{_t('min')}{_paren(_v('r', 't') + ' &minus; ' + _v('r', 'f') + ' / 252, 0')}<sup>2</sup>"
                 ),
             ),
         ),
         explanation=(
-            "Refines the Sharpe ratio by penalizing only harmful downside deviations below zero "
-            "across all trading days, rather than upside rallies. Ideal for growth portfolios that "
-            "experience sharp positive breakouts without frequent losses."
+            "Refines the Sharpe ratio by penalizing only harmful downside deviations below the daily "
+            r"risk-free hurdle \(r_f / 252\) across all trading days, rather than upside rallies. "
+            "Ideal for growth portfolios that experience sharp positive breakouts without frequent losses."
         ),
         example=(
-            "If annualized return is +16% and annualized target downside deviation is 9% (even "
-            "though total volatility is 15%), the Sortino ratio is 16% / 9% = 1.78."
+            r"If annualized return is +16%, \(r_f\) = 3.75%, and annualized target downside deviation "
+            r"is 9% (even though total volatility is 15%), the Sortino ratio is (16% − 3.75%) / 9% = 1.36."
         ),
         ranges=(
-            MetricRange("< 0.0", "Negative average daily return", "neg"),
+            MetricRange("< 0.0", "Average daily return trailed the risk-free hurdle", "neg"),
             MetricRange("0.0 – 1.0", "Modest compensation for downside risk", "neutral"),
             MetricRange("1.0 – 2.0", "Good — downside swings are well-compensated", "pos"),
             MetricRange("> 2.0", "Very strong — limited downside relative to gains", "pos"),
@@ -369,21 +375,24 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
     "alpha": MetricDefinition(
         key="alpha",
         title="Annualized Alpha (Jensen's Alpha)",
-        formula="alpha = [mean(r_p) - beta * mean(r_b)] * 252",
+        formula="alpha = [(mean(r_p) - r_f / 252) - beta * (mean(r_b) - r_f / 252)] * 252",
         formula_html=_eq(
             _v("&alpha;"),
-            f"<span class='m-delim'>[</span>{_v('r', 'p', bar=True)} "
-            f"<span class='m-bin'>&minus;</span> {_v('&beta;')} &middot; {_v('r', 'b', bar=True)}"
+            f"<span class='m-delim'>[</span>{_paren(_v('r', 'p', bar=True) + ' &minus; ' + _v('r', 'f') + '/252')} "
+            f"<span class='m-bin'>&minus;</span> {_v('&beta;')} &middot; "
+            f"{_paren(_v('r', 'b', bar=True) + ' &minus; ' + _v('r', 'f') + '/252')}"
             f"<span class='m-delim'>]</span> <span class='m-bin'>&times;</span> 252",
         ),
         explanation=(
-            "Measures the excess annualized return your portfolio generated above (or below) what "
-            "its market sensitivity (Beta) to the primary benchmark would predict. Positive alpha "
-            "indicates value added through stock picking or sector allocation."
+            "Measures the excess annualized CAPM return your portfolio generated above (or below) what "
+            r"the currency-matched risk-free rate \(r_f\) plus its market sensitivity (\(\beta\)) to the "
+            "primary benchmark would predict. Positive alpha indicates value added through stock picking "
+            "or sector allocation."
         ),
         example=(
-            "If the S&P 500 rises +10% annualized, your portfolio Beta is 1.20 (implying +12.0% "
-            "expected market return), and your portfolio achieves +15.5%, your Alpha is +3.50%."
+            r"With \(r_f\) = 3.75%, benchmark return +10%, and \(\beta\) = 1.20, CAPM expects "
+            r"3.75% + 1.20 × (10% − 3.75%) = 11.25%. If your portfolio delivers +15.0%, "
+            r"Jensen's Alpha is +3.75%."
         ),
         ranges=(
             MetricRange("> +2.0%", "Strong outperformance after adjusting for market Beta", "pos"),
@@ -710,39 +719,41 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
     "pit38_wht_credit": MetricDefinition(
         key="pit38_wht_credit",
         title="Foreign Withholding Tax Credit (Podatek u źródła)",
-        formula="Credit = sum_j min(WHT_PLN,j, 0.19 * Div_gross,PLN,j)",
+        formula="Credit = sum_j min(WHT_PLN,j, UPO_cap_j * Div_gross,PLN,j)",
         formula_html=_eq(
             _t("Credit", "WHT"),
-            f"{_bigop('&sum;', 'j')} {_t('min')}{_paren(_t('WHT', 'PLN,j') + ', 0.19 &middot; ' + _t('Div', 'PLN,j'))}",
+            f"{_bigop('&sum;', 'j')} {_t('min')}{_paren(_t('WHT', 'PLN,j') + ', ' + _t('UPO', 'j') + ' &middot; ' + _t('Div', 'PLN,j'))}",
         ),
         explanation=(
-            "Foreign tax withheld at source on dividends (converted at D−1 NBP rate) can be "
-            "credited against Poland's 19% dividend tax, capped at 19% per dividend payment under "
-            "double-taxation treaties (Art. 30a ust. 9 PIT)."
+            "Foreign tax withheld at source on foreign dividends (converted at D−1 NBP rate) can be "
+            "credited against Poland's 19% dividend tax, capped at the applicable double-taxation "
+            "treaty (UPO) rate — 15% for US/DE/FR/NL/etc., 10% for UK/JP (Art. 30a ust. 9 PIT). "
+            "Domestic Polish GPW dividends are already taxed at source by the Polish payer and excluded."
         ),
         example=(
             "On a $100 US dividend (400 PLN) with 15% US W-8BEN tax ($15 = 60 PLN): Polish 19% tax "
             "is 76 PLN, WHT credit is 60 PLN, leaving 16 PLN (4%) to pay in Poland. On a €100 German "
-            "dividend with 26.38% WHT, credit caps at 19% and Polish surcharge is 0 PLN."
+            "dividend with 26.375% WHT, treaty credit caps at 15% (UPO PL–DE), leaving 4% due in Poland."
         ),
     ),
     "pit38_total_tax": MetricDefinition(
         key="pit38_total_tax",
         title="Total Polish PIT-38 Tax Payable",
-        formula="Tax_total = round(0.19 * max(Net_C, 0)) + round(Tax_div,due)",
+        formula="Tax_total = round(0.19 * round(max(Net_C - Loss_prior, 0))) + max(0, round(Tax_div,19%) - round(Credit_WHT))",
         formula_html=_eq(
             _t("Tax", "total"),
-            f"0.19 &middot; {_t('max')}{_paren(_t('Net', 'C') + ', 0')} "
-            f"<span class='m-bin'>+</span> {_bigop('&sum;', 'j')} {_paren('0.19 &middot; ' + _t('Div', 'j') + ' &minus; ' + _t('Credit', 'j'))}",
+            f"round(0.19 &middot; {_t('Base', 'C')}) "
+            f"<span class='m-bin'>+</span> {_t('max')}{_paren('0, round(' + _t('Tax', '19%') + ') &minus; round(' + _t('Credit', 'UPO') + ')')}",
         ),
         explanation=(
-            "Combined estimated Polish tax obligation for the selected year across closed equity "
-            "trades (Section C) and foreign dividend surcharges (Section G). Capital losses in "
-            "Section C cannot offset dividend tax in Section G under Polish law."
+            "Combined estimated Polish PIT-38 obligation rounded to full PLN (Art. 63 § 1 Ordynacja "
+            "podatkowa): 19% tax on closed equity/CFD gains (Section C, after T+1/T+2 settlement NBP D−1 "
+            "rates and 5-year prior-loss carryforward) plus foreign dividend top-up (Section G, Poz. 47 − 48 "
+            "with UPO treaty cap). IKE/IKZE accounts and domestic Polish dividends are excluded."
         ),
         example=(
-            "If Section C capital-gains tax is 570 PLN and net foreign dividend tax to pay (4% top-up "
-            "on US dividends) is 48 PLN, total estimated PIT-38 payable is 618 PLN."
+            "If Section C capital-gains tax is 570 PLN and net foreign dividend top-up (Poz. 47 − 48) "
+            "is 48 PLN, total PIT-38 tax payable to Urząd Skarbowy is 618 PLN."
         ),
     ),
 }
@@ -779,22 +790,26 @@ FORMULA_TEX: dict[str, str] = {
         r"\frac{\bar{r}_{p}-r_{f}/252}{\sigma_{p}}"
     ),
     "sortino": (
-        r"\mathrm{Sortino}=\frac{\sqrt{252}\cdot\bar{r}_{\mathrm{excess}}}"
-        r"{\sqrt{\frac{1}{N}\sum_{t=1}^{N}\min(r_{t,\mathrm{excess}},0)^{2}}}"
+        r"\mathrm{Sortino}=\sqrt{252}\cdot"
+        r"\frac{\bar{r}_{p}-r_{f}/252}"
+        r"{\sqrt{\displaystyle\frac{1}{N}\sum_{t=1}^{N}\min\!\left(r_{t}-r_{f}/252,\,0\right)^{2}}}"
     ),
-    "alpha": (r"\alpha=\left[\bar{r}_{p}-\beta\cdot\bar{r}_{b}\right]\times 252"),
+    "alpha": (
+        r"\alpha=\left[\left(\bar{r}_{p}-\tfrac{r_{f}}{252}\right)"
+        r"-\beta\cdot\left(\bar{r}_{b}-\tfrac{r_{f}}{252}\right)\right]\times 252"
+    ),
     "beta": (r"\beta=\frac{\mathrm{Cov}(r_{p},r_{b})}{\mathrm{Var}(r_{b})}"),
     "max_drawdown": (
         r"\mathrm{MDD}=\min_{t}"
-        r"\left(\frac{W_{t}-\max_{s\le t}W_{s}}{\max_{s\le t}W_{s}}\right)"
+        r"\left(\frac{W_{t}-\displaystyle\max_{s\le t}W_{s}}{\displaystyle\max_{s\le t}W_{s}}\right)"
     ),
     "calmar": (r"\mathrm{Calmar}=\frac{\mathrm{TWR}_{\mathrm{ann}}}{\left|\mathrm{MDD}\right|}"),
     "var_95": (r"\mathrm{VaR}_{95\%}=Q_{0.05}(r_{1},r_{2},\ldots,r_{T})"),
     "win_rate": (r"\mathrm{Win\ Rate}=\frac{N_{\mathrm{wins}}}{N_{\mathrm{closed}}}"),
     "profit_factor": (
         r"\mathrm{Profit\ Factor}="
-        r"\frac{\sum_{i\in\mathrm{wins}}G_{i}}"
-        r"{\left|\sum_{j\in\mathrm{losses}}L_{j}\right|}"
+        r"\frac{\displaystyle\sum_{i\in\mathrm{wins}}G_{i}}"
+        r"{\left|\displaystyle\sum_{j\in\mathrm{losses}}L_{j}\right|}"
     ),
     "best_month": (
         r"\mathrm{Best\ Month}=\max_{m}"
@@ -822,11 +837,13 @@ FORMULA_TEX: dict[str, str] = {
     ),
     "pit38_wht_credit": (
         r"\mathrm{Credit}_{\mathrm{WHT}}=\sum_{j}\min\left(\mathrm{WHT}_{\mathrm{PLN},j},"
-        r"\,0.19\cdot\mathrm{Div}_{\mathrm{PLN},j}\right)"
+        r"\,\mathrm{UPO}_{j}\cdot\mathrm{Div}_{\mathrm{PLN},j}\right)"
     ),
     "pit38_total_tax": (
-        r"\mathrm{Tax}_{\mathrm{total}}=0.19\cdot\max(\mathrm{Net}_{\mathrm{C}},0)"
-        r"+\sum_{j}\left(0.19\cdot\mathrm{Div}_{j}-\mathrm{Credit}_{j}\right)"
+        r"\begin{aligned}"
+        r"\mathrm{Tax}_{\mathrm{total}} &= \mathrm{round}\!\left(0.19\cdot\mathrm{Base}_{\mathrm{C}}\right) \\"
+        r"&\quad + \max\!\left(0,\,\mathrm{round}(\mathrm{Poz.\,47})-\mathrm{round}(\mathrm{Poz.\,48})\right)"
+        r"\end{aligned}"
     ),
 }
 
@@ -855,19 +872,471 @@ INDICATOR_SUMMARY: dict[str, str] = {
     "pit38_revenue": "PLN sale proceeds for the selected tax year at each sale's prior-day NBP rate.",
     "pit38_costs": "FIFO purchase cost of the shares sold, plus brokerage commissions, in PLN.",
     "pit38_income": "Section C revenue minus deductible costs for the selected tax year.",
-    "pit38_wht_credit": "Foreign dividend tax credited against Polish dividend tax, capped at 19%.",
+    "pit38_wht_credit": "Foreign dividend tax credited against Polish dividend tax, capped at the UPO treaty rate (typically 15%).",
     "pit38_total_tax": "Estimated Polish tax on equity sales plus the net dividend surcharge.",
 }
 
 
-def definitions_json_map() -> dict[str, dict[str, object]]:
-    """Serialize metric definitions, including offline MathJax source."""
-    payload = {key: item.to_dict() for key, item in METRIC_DEFINITIONS.items()}
+METRIC_DEFINITIONS_PL: dict[str, dict[str, object]] = {
+    "nav": {
+        "title": "Wartość aktywów netto portfela (NAV)",
+        "summary": "Gotówka powiększona o wartość rynkową otwartych pozycji w walucie raportu.",
+        "explanation": (
+            "Mierzy łączną wartość likwidacyjną całej gotówki oraz otwartych pozycji na Twoich "
+            "rachunkach w dniu wyceny, przeliczoną na wybraną walutę raportu."
+        ),
+        "example": (
+            "Jeśli posiadasz 10 akcji MSFT po 400 USD (4 000 USD) oraz 500 USD wolnej gotówki "
+            "(łącznie 4 500 USD), a kurs USD/PLN wynosi 4,00, to NAV portfela wynosi 18 000,00 PLN."
+        ),
+        "ranges": [
+            ("NAV > Wpłaty netto", "Portfel wypracował skumulowany zysk netto"),
+            ("NAV < Wpłaty netto", "Wartość rynkowa jest niższa od wpłaconego kapitału netto"),
+        ],
+    },
+    "contributions": {
+        "title": "Wpłaty brutto (Kapitał wpłacony)",
+        "summary": "Zewnętrzna gotówka wpłacona na rachunki, z pominięciem transferów wewnętrznych między kontami XTB.",
+        "explanation": (
+            "Śledzi łączną kwotę środków wpłaconych z zewnątrz na Twoje rachunki maklerskie. "
+            "Wewnętrzne przewalutowania między subkontami w XTB są pomijane, aby kapitał nie był liczony podwójnie."
+        ),
+        "example": (
+            "Wpłata 10 000 PLN w styczniu i przewalutowanie 4 000 PLN na subkonto USD w marcu "
+            "nadal daje 10 000 PLN wpłat brutto (a nie 14 000 PLN)."
+        ),
+        "ranges": [
+            (
+                "Regularne wpłaty miesięczne",
+                "Wspierają uśrednianie ceny zakupu (DCA) w cyklu rynkowym",
+            ),
+            ("Jednorazowa wpłata", "Wynik silniej zależy od wyceny rynkowej w momencie wejścia"),
+        ],
+    },
+    "profit_loss": {
+        "title": "Zysk / strata ogółem",
+        "summary": "Łączna zmiana wartości majątku po uwzględnieniu wszystkich wpłat i wypłat.",
+        "explanation": (
+            "Pokazuje, ile łącznie zarobił lub stracił portfel w ujęciu kwotowym po uwzględnieniu "
+            "każdej wpłaty i wypłaty — łącznie z zamkniętymi transakcjami, otwartymi pozycjami, "
+            "dywidendami, odsetkami, prowizjami i zmianami kursów walut."
+        ),
+        "example": (
+            "Jeśli wpłaciłeś 50 000 PLN, wypłaciłeś 5 000 PLN na konto bankowe, a portfel jest "
+            "wart 58 000 PLN, to łączny zysk wynosi 58 000 + 5 000 − 50 000 = +13 000 PLN."
+        ),
+        "ranges": [
+            ("> 0", "Dodatni przyrost majątku ponad wpłacony kapitał"),
+            ("= 0", "Wynik na zero względem wpłaconych środków"),
+            ("< 0", "Skumulowana strata na otwartych i zamkniętych pozycjach"),
+        ],
+    },
+    "roi": {
+        "title": "Zwrot z wpłaconego kapitału (ROI)",
+        "summary": "Łączny zysk wyrażony jako procent wszystkich wpłaconych środków.",
+        "explanation": (
+            "Mierzy całkowity zysk kwotowy w relacji do sumy wszystkich wpłat. Jest bardzo intuicyjny, "
+            "choć traktuje pieniądze wpłacone tydzień temu tak samo jak kapitał pracujący od kilku lat."
+        ),
+        "example": (
+            "Wpłata łączna 40 000 PLN i wypracowanie +10 000 PLN zysku netto daje ROI równe "
+            "+10 000 / 40 000 = +25,00%."
+        ),
+        "ranges": [
+            ("> +20%", "Silny skumulowany wzrost kapitału w horyzoncie wieloletnim"),
+            ("0% do +20%", "Dodatni skumulowany wynik na wpłaconym kapitale"),
+            ("< 0%", "Wartość portfela plus wypłaty jest niższa od łącznych wpłat"),
+        ],
+    },
+    "mwr_xirr": {
+        "title": "Stopa zwrotu ważona kapitałem (MWR / XIRR)",
+        "summary": "Zwrot ważący każdą wpłatę i wypłatę dokładną liczbą dni pracy pieniędzy na rynku.",
+        "explanation": (
+            "Oddaje Twój osobisty wynik inwestycyjny, ważąc każdą wpłatę i wypłatę czasem, przez jaki "
+            "dane środki pracowały na rynku. XIRR to zannualizowana stopa składana, a MWR za okres "
+            "składa ją dla faktycznego czasu trwania portfela."
+        ),
+        "example": (
+            "Wpłata 10 000 PLN 1 stycznia 2024, dopłata 10 000 PLN 1 grudnia 2025 i końcowe "
+            "22 500 PLN 1 stycznia 2026 dają +11,38% XIRR rocznie (wobec +12,50% prostego ROI, "
+            "ponieważ druga wpłata pracowała tylko przez 1 miesiąc)."
+        ),
+        "ranges": [
+            ("> 10% rocznie", "Powyżej historycznej średniej nominalnych stóp zwrotu z akcji"),
+            ("4% – 10% rocznie", "Typowy zbalansowany wynik pokonujący inflację"),
+            ("< 0% rocznie", "Ujemna składana stopa zwrotu z zaangażowanego kapitału"),
+        ],
+    },
+    "twr": {
+        "title": "Stopa zwrotu ważona czasem (TWR i CAGR)",
+        "summary": "Czysty wynik doboru inwestycji po wyeliminowaniu wpływu terminów i wielkości wpłat oraz wypłat.",
+        "explanation": (
+            "Mierzy czystą skuteczność Twoich decyzji inwestycyjnych bez zniekształceń wynikających "
+            "z momentu dopłat czy wypłat gotówki. Dzięki temu TWR jest standardową miarą do "
+            "porównywania portfela z indeksami rynkowymi (np. S&P 500)."
+        ),
+        "example": (
+            "Portfel rośnie +10% w I półroczu (z 10 000 do 11 000 PLN), dopłacasz 39 000 PLN "
+            "(do 50 000 PLN), a w II półroczu rośnie +5% (do 52 500 PLN). TWR wynosi (1,10 × 1,05) − 1 = +15,50%."
+        ),
+        "ranges": [
+            ("TWR > Benchmark", "Dobór spółek pobił pasywny indeks w badanym okresie"),
+            ("0% < TWR < Benchmark", "Dodatni wzrost, ale poniżej pasywnego indeksu"),
+            ("TWR < 0%", "Spadek wartości portfela w ujęciu ważonym czasem"),
+        ],
+    },
+    "volatility": {
+        "title": "Zmienność roczna (Volatility)",
+        "summary": "Skala wahań dziennych stóp zwrotu wokół średniej, przeskalowana do roku giełdowego.",
+        "explanation": (
+            "Określa, jak mocno dzienne stopy zwrotu portfela odchylają się od swojej średniej, "
+            "w przeliczeniu na rok (252 sesje). Niższa zmienność oznacza spokojniejszą krzywą kapitału, "
+            "a wyższa sygnalizuje większe wahania wyceny."
+        ),
+        "example": (
+            "Jeśli odchylenie standardowe dziennych zwrotów TWR wynosi 1,15%, zmienność roczna "
+            "wynosi 1,15% × √252 = 18,26%."
+        ),
+        "ranges": [
+            ("< 12%", "Niska — typowa dla portfeli defensywnych lub obligacyjnych"),
+            (
+                "12% – 22%",
+                "Umiarkowana — typowa dla zdywersyfikowanego portfela akcji (np. S&P 500)",
+            ),
+            ("> 25%", "Wysoka — skoncentrowane spółki wzrostowe, sektor tech lub wysokie ryzyko"),
+        ],
+    },
+    "sharpe": {
+        "title": "Wskaźnik Sharpe'a (Sharpe Ratio)",
+        "summary": "Zannualizowana nadwyżka zwrotu ponad stopę wolną od ryzyka przypadająca na jednostkę całkowitej zmienności.",
+        "explanation": (
+            r"Mierzy, ile rocznego zwrotu ponad walutową stopę wolną od ryzyka \(r_f\) "
+            "(stopa referencyjna NBP dla PLN, 3M T-Bill dla USD, stopa depozytowa EBC dla EUR) "
+            "uzyskujesz na każdą jednostkę całkowitej zmienności (zarówno wzrostów, jak i spadków). "
+            "Wyższy wynik oznacza efektywniejsze wynagrodzenie za podjęte ryzyko."
+        ),
+        "example": (
+            r"Portfel w PLN osiągający +15% rocznego zwrotu przy zmienności rocznej 12% i stopie "
+            r"\(r_f\) = 3,75% ma wskaźnik Sharpe'a równy (15% − 3,75%) / 12% = 0,94."
+        ),
+        "ranges": [
+            ("< 0,0", "Ujemny — portfel przegrał ze stopą wolną od ryzyka"),
+            ("0,0 – 1,0", "Przeciętna lub umiarkowana premia za zmienność"),
+            ("1,0 – 2,0", "Dobry — silny wynik skorygowany o ryzyko"),
+            ("> 2,0", "Znakomity — wyjątkowo wysoki zwrot względem zmienności"),
+        ],
+    },
+    "sortino": {
+        "title": "Wskaźnik Sortino (Sortino Ratio)",
+        "summary": "Zannualizowana nadwyżka zwrotu ponad stopę wolną od ryzyka na jednostkę zmienności spadkowej.",
+        "explanation": (
+            "Udoskonala wskaźnik Sharpe'a, karząc portfel wyłącznie za niekorzystne odchylenia poniżej "
+            r"dziennej stopy wolnej od ryzyka \(r_f / 252\), a nie za silne ruchy w górę. "
+            "Szczególnie przydatny dla portfeli wzrostowych."
+        ),
+        "example": (
+            r"Przy rocznym zwrocie +16%, \(r_f\) = 3,75% i rocznym odchyleniu spadkowym 9% "
+            r"(mimo całkowitej zmienności 15%) wskaźnik Sortino wynosi (16% − 3,75%) / 9% = 1,36."
+        ),
+        "ranges": [
+            ("< 0,0", "Średni zwrot portfela poniżej stopy wolnej od ryzyka"),
+            ("0,0 – 1,0", "Umiarkowana rekompensata ryzyka spadkowego"),
+            ("1,0 – 2,0", "Dobry — wahania spadkowe są dobrze wynagradzane"),
+            ("> 2,0", "Bardzo silny — ograniczone spadki względem osiąganych zysków"),
+        ],
+    },
+    "alpha": {
+        "title": "Roczna Alfa (Alfa Jensena)",
+        "summary": "Zannualizowany zwrot ponad wynik oczekiwany przez model CAPM (stopa wolna od ryzyka + Beta).",
+        "explanation": (
+            r"Mierzy ponadrynkową stopę zwrotu wypracowaną ponad (lub poniżej) poziom wynikający z modelu CAPM: "
+            r"walutowej stopy wolnej od ryzyka \(r_f\) oraz wrażliwości portfela (\(\beta\)) na główny benchmark. "
+            "Dodatnia Alfa świadczy o wartości dodanej z selekcji spółek lub alokacji."
+        ),
+        "example": (
+            r"Dla \(r_f\) = 3,75%, zwrotu benchmarku +10% i \(\beta\) = 1,20 oczekiwany zwrot CAPM wynosi "
+            r"3,75% + 1,20 × (10% − 3,75%) = 11,25%. Przy wyniku portfela +15,0% Alfa Jensena to +3,75%."
+        ),
+        "ranges": [
+            ("> +2,0%", "Silna przewaga nad rynkiem po uwzględnieniu Bety i stopy wolnej"),
+            ("-2,0% do +2,0%", "Wynik zbliżony do rynkowej ekspozycji benchmarku"),
+            ("< -2,0%", "Wynik słabszy od pasywnej pozycji o tej samej Becie"),
+        ],
+    },
+    "beta": {
+        "title": "Beta portfela",
+        "summary": "Wrażliwość zmian wartości portfela względem ruchów głównego benchmarku.",
+        "explanation": (
+            "Pokazuje, o ile procent przeciętnie porusza się Twój portfel, gdy benchmark zmienia się "
+            "o 1% (oba wyrażone w walucie raportu). Beta równa 1,00 oznacza ruch zgodny z indeksem."
+        ),
+        "example": (
+            "Przy Becie 1,25 wobec S&P 500 wzrost indeksu o +2,0% odpowiada średnio wzrostowi "
+            "portfela o +2,5% (a spadek indeksu o −2,0% spadkowi portfela o −2,5%)."
+        ),
+        "ranges": [
+            ("< 0,85", "Defensywny — mniejsza wrażliwość na szerokie wahania rynku"),
+            ("0,85 – 1,15", "Wrażliwość rynkowa zbliżona do benchmarku"),
+            ("> 1,15", "Wysoka Beta — wzmacnia zarówno hossy, jak i korekty"),
+        ],
+    },
+    "max_drawdown": {
+        "title": "Maksymalne obsunięcie kapitału (Max Drawdown)",
+        "summary": "Najgłębszy spadek od szczytu do dołka na indeksie bogactwa TWR.",
+        "explanation": (
+            "Pokazuje największy historyczny procentowy spadek wartości portfela (ważonej czasem) "
+            "od lokalnego maksimum do kolejnego minimum przed wyznaczeniem nowego szczytu."
+        ),
+        "example": (
+            "Jeśli indeks TWR wzrósł z 1,00 do 1,50, spadł w korekcie do 1,20, a potem odrobił do 1,65, "
+            "maksymalne obsunięcie wynosi (1,20 − 1,50) / 1,50 = −20,00%."
+        ),
+        "ranges": [
+            ("0% do -15%", "Płytkie obsunięcie — wysoka odporność kapitału"),
+            ("-15% do -30%", "Umiarkowane — typowy zakres korekty na rynku akcji"),
+            ("Głębsze niż -30%", "Głębokie obsunięcie — wymaga > +43% wzrostu do odrobienia"),
+        ],
+    },
+    "calmar": {
+        "title": "Wskaźnik Calmara (Calmar Ratio)",
+        "summary": "Zannualizowana stopa zwrotu TWR podzielona przez maksymalne obsunięcie.",
+        "explanation": (
+            "Porównuje średnioroczne tempo wzrostu TWR bezpośrednio z głębokością najgorszego "
+            "historycznego obsunięcia. Pokazuje, ile rocznego zwrotu przypada na jednostkę maksymalnego bólu spadkowego."
+        ),
+        "example": (
+            "Roczny TWR na poziomie +14,0% przy maksymalnym obsunięciu −20,0% daje wskaźnik Calmara "
+            "równy 14,0% / 20,0% = 0,70."
+        ),
+        "ranges": [
+            ("< 0,0", "Ujemna składana stopa zwrotu w badanym okresie"),
+            ("0,0 – 0,5", "Dodatni wzrost, ale przy wysokim koszcie obsunięć"),
+            ("0,5 – 1,0", "Zdrowa równowaga dla portfela akcyjnego"),
+            ("> 1,0", "Silny — roczna stopa zwrotu przewyższa najgłębsze obsunięcie"),
+        ],
+    },
+    "var_95": {
+        "title": "Dzienny Value at Risk (Historyczny VaR 95%)",
+        "summary": "Próg dziennej straty przekraczany tylko w najgorsze 5% sesji.",
+        "explanation": (
+            "Wyznacza historyczną dzienną stratę, od której gorsze wyniki wystąpiły jedynie w 5% "
+            "najgorszych dni giełdowych (średnio ok. 1 sesja w miesiącu) na podstawie dziennych zwrotów TWR."
+        ),
+        "example": (
+            "Dzienny VaR 95% równy −1,85% dla portfela 100 000 PLN oznacza, że w 95% dni "
+            "dzienna strata nie przekraczała −1 850 PLN, a średnio 1 na 20 dni była większa."
+        ),
+        "ranges": [
+            ("0% do -1,2%", "Ograniczone jednodniowe ryzyko skrajne"),
+            ("-1,2% do -2,5%", "Typowe dzienne ryzyko dla zdywersyfikowanego portfela akcji"),
+            ("Gorzej niż -2,5%", "Podwyższone jednodniowe wahania spadkowe"),
+        ],
+    },
+    "win_rate": {
+        "title": "Skuteczność zamkniętych transakcji (Win Rate)",
+        "summary": "Odsetek zamkniętych partii FIFO sprzedanych z zyskiem netto w PLN.",
+        "explanation": (
+            "Procent zamkniętych partii akcji (metodą FIFO), które zakończyły się zyskiem netto w PLN "
+            "po uwzględnieniu kursów walut i prowizji. Strategia może być bardzo zyskowna nawet przy ~45% "
+            "skuteczności, jeśli zyskowne pozycje są znacznie większe od stratnych."
+        ),
+        "example": (
+            "Zamknięcie 12 partii FIFO, z których 8 przyniosło zysk w PLN, a 4 stratę, daje "
+            "Win Rate = 8 / 12 = 66,67%."
+        ),
+        "ranges": [
+            ("> 60%", "Wysoka powtarzalność zyskownych transakcji"),
+            ("45% – 60%", "Zbalansowana — o wyniku decyduje relacja średniego zysku do straty"),
+            ("< 45%", "Niska trafność — wymaga dużych zwycięzców do utrzymania dodatniego wyniku"),
+        ],
+    },
+    "profit_factor": {
+        "title": "Współczynnik zyskowności (Profit Factor)",
+        "summary": "Zrealizowany zysk brutto przypadający na każdą 1 PLN zrealizowanej straty brutto.",
+        "explanation": (
+            "Mierzy, ile złotych zrealizowanego zysku brutto przypada na każdą złotówkę zrealizowanej "
+            "straty brutto w zamkniętych partiach FIFO. Łączy skuteczność i relację zysku do straty w jedną liczbę."
+        ),
+        "example": (
+            "Jeśli zyskowne sprzedaże dały łącznie +9 000 PLN, a stratne −4 000 PLN, to Profit Factor "
+            "wynosi 9 000 / 4 000 = 2,25 (+5 000 PLN zysku netto)."
+        ),
+        "ranges": [
+            ("< 1,00", "Straty przewyższają zyski na zamkniętych transakcjach"),
+            ("1,00 – 1,50", "Dodatnia przewaga z umiarkowanym buforem nad stratami"),
+            ("1,50 – 2,50", "Solidna — zdrowa relacja zrealizowanych zysków do strat"),
+            ("> 2,50", "Bardzo silna — zyski wyraźnie przeważają nad stratami"),
+        ],
+    },
+    "best_month": {
+        "title": "Najlepszy miesiąc",
+        "summary": "Najwyższa kalendarzowa miesięczna stopa zwrotu ważona czasem (TWR).",
+        "explanation": (
+            "Najmocniejszy pojedynczy miesiąc kalendarzowy w historii portfela w ujęciu TWR, "
+            "niezniekształcony przez wpłaty dokonane w trakcie tego miesiąca."
+        ),
+        "example": (
+            "Jeśli dzienne zwroty TWR w listopadzie złożyły się z 1,000 do 1,094, najlepszy "
+            "miesiąc wynosi +9,40%."
+        ),
+        "ranges": [
+            ("> +8%", "Silny udział we wzrostach podczas rynkowych rajdów"),
+            ("0% do +8%", "Umiarkowany miesięczny szczyt"),
+        ],
+    },
+    "worst_month": {
+        "title": "Najgorszy miesiąc",
+        "summary": "Najgłębszy kalendarzowy miesięczny spadek ważony czasem (TWR).",
+        "explanation": (
+            "Największy jednorazowy procentowy spadek wartości portfela w pojedynczym miesiącu "
+            "kalendarzowym w ujęciu ważonym czasem."
+        ),
+        "example": (
+            "Jeśli dzienne zwroty TWR we wrześniu spadły z 1,000 do 0,924, najgorszy miesiąc "
+            "wynosi −7,60%."
+        ),
+        "ranges": [
+            ("0% do -5%", "Łagodna najgorsza miesięczna korekta"),
+            ("-5% do -10%", "Typowy miesiąc korekty na rynku akcji"),
+            ("Gorzej niż -10%", "Gwałtowna miesięczna wyprzedaż"),
+        ],
+    },
+    "fx_conversion_cost": {
+        "title": "Szacunkowy koszt przewalutowania (0,5%)",
+        "summary": "Szacowany koszt spreadu 0,5% przy wymianie PLN na waluty obce.",
+        "explanation": (
+            "Szacuje ukryty koszt przewalutowania przy zasilaniu subkont USD lub EUR z PLN przy "
+            "standardowej marży XTB 0,5%. Koszt ten jest już zawarty w przeliczonych kwotach i nie jest odejmowany z NAV drugi raz."
+        ),
+        "example": (
+            "Przewalutowanie łącznie 20 000 PLN na USD generuje szacowany koszt 20 000 × 0,005 = 100,00 PLN."
+        ),
+    },
+    "investment_gain": {
+        "title": "Czysty zysk inwestycyjny (PLN)",
+        "summary": "Zysk w PLN ze zmian cen akcji, dywidend i odsetek, bez wpływu kursów walut.",
+        "explanation": (
+            "Izoluje część wyniku w PLN wynikającą wyłącznie ze zmian cen instrumentów, dywidend "
+            "i odsetek w poszczególnych walutach, wycenioną po bieżących kursach walutowych."
+        ),
+        "example": (
+            "Wpłata 10 000 USD, która rośnie do 12 000 USD (+2 000 USD zysku lokalnego) przy kursie "
+            "USD/PLN = 4,00, daje +2 000 × 4,00 = +8 000,00 PLN czystego zysku inwestycyjnego."
+        ),
+    },
+    "fx_gain": {
+        "title": "Wynik walutowy FX (PLN)",
+        "summary": "Zysk lub strata w PLN wynikająca ze zmian kursów walut na wpłaconym kapitale obcym.",
+        "explanation": (
+            "Izoluje wpływ umocnienia lub osłabienia złotego wobec walut obcych na bazę kapitałową "
+            "portfela (łącznie z początkowym kosztem przewalutowania)."
+        ),
+        "example": (
+            "Zakup 10 000 USD za 38 000 PLN (kurs 3,80) i późniejszy wzrost kursu USD/PLN do 4,05 "
+            "dodaje 10 000 × 4,05 − 38 000 = +2 500,00 PLN zysku walutowego."
+        ),
+    },
+    "pit38_revenue": {
+        "title": "PIT-38 Sekcja C — Przychód",
+        "summary": "Przychód ze sprzedaży akcji/ETF w wybranym roku przeliczony po kursie NBP z dnia D−1.",
+        "explanation": (
+            "Łączny przychód brutto ze sprzedaży akcji i ETF-ów w wybranym roku podatkowym, przeliczony "
+            "na PLN po średnim kursie NBP Tabela A z ostatniego dnia roboczego poprzedzającego dzień sprzedaży."
+        ),
+        "example": (
+            "Sprzedaż 10 akcji po 150 USD (1 500 USD) w poniedziałek 4 maja przy ostatnim kursie "
+            "NBP (z 30 kwietnia) równym 4,0200 daje 6 030,00 PLN przychodu."
+        ),
+    },
+    "pit38_costs": {
+        "title": "PIT-38 — Koszty uzyskania przychodu",
+        "summary": "Koszt zakupu sprzedanych akcji (FIFO) przeliczony po kursie NBP z D−1 zakupu plus prowizje.",
+        "explanation": (
+            "Historyczny koszt nabycia sprzedanych papierów wartościowych dopasowany metodą FIFO "
+            "(każda partia po kursie NBP D−1 z dnia jej zakupu) powiększony o proporcjonalne prowizje."
+        ),
+        "example": (
+            "Sprzedaż 5 akcji z partii 10 akcji kupionej za 1 000 USD przy kursie D−1 = 3,9000 "
+            "przypisuje (5 / 10) × 1 000 × 3,9000 = 1 950,00 PLN kosztu podatkowego."
+        ),
+    },
+    "pit38_income": {
+        "title": "PIT-38 Sekcja C — Dochód / Strata",
+        "summary": "Przychód minus koszty uzyskania przychodu w Sekcji C za wybrany rok.",
+        "explanation": (
+            "Dochód do opodatkowania albo strata podatkowa z zamkniętych transakcji w wybranym roku "
+            "kalendarzowym. Ruchy kursów walut mogą wygenerować dochód w PLN nawet przy neutralnym wyniku w USD."
+        ),
+        "example": (
+            "Przy 12 400,00 PLN przychodu i 9 400,00 PLN kosztów FIFO dochód wynosi +3 000,00 PLN "
+            "(podatek 19% = 570 PLN)."
+        ),
+        "ranges": [
+            ("Dochód > 0 PLN", "Opodatkowany zryczałtowaną stawką 19% (podatek Belki)"),
+            ("Strata < 0 PLN", "0 PLN podatku w Sekcji C; stratę można rozliczać do 5 lat"),
+        ],
+    },
+    "pit38_wht_credit": {
+        "title": "Odliczenie podatku u źródła (WHT)",
+        "summary": "Podatek zapłacony za granicą od dywidend podlegający odliczeniu w Polsce (do limitu UPO 15%).",
+        "explanation": (
+            "Zagraniczny podatek pobrany u źródła od dywidend zagranicznych (po kursie NBP D−1) "
+            "pomniejsza polski 19% podatek maksymalnie do stawki z umowy UPO — standardowo 15% "
+            "(10% dla UK/JP, art. 30a ust. 9 PIT). Polskie dywidendy z GPW są wyłączone z PIT-38."
+        ),
+        "example": (
+            "Od dywidendy 100 USD (400 PLN) z 15% WHT w USA (60 PLN) lub 26,375% WHT w Niemczech: "
+            "odliczenie w PIT-38 wynosi maks. 15% (60 PLN), więc do dopłaty w Polsce zostaje 16 PLN (4%)."
+        ),
+    },
+    "pit38_total_tax": {
+        "title": "Łączny podatek PIT-38 do zapłaty",
+        "summary": "Szacowana kwota podatku PIT-38 w pełnych złotych (Sekcja C + dopłata od dywidend w Sekcji G).",
+        "explanation": (
+            "Łączne zobowiązanie PIT-38 zaokrąglone do pełnych złotych (art. 63 § 1 Ordynacji podatkowej): "
+            "19% od zysków ze sprzedaży akcji/ETF/CFD (Sekcja C, z rozliczeniem T+1/T+2 i przenoszeniem strat "
+            "do 5 lat) plus dopłata od dywidend zagranicznych (Sekcja G, poz. 47 − 48 z limitem UPO). "
+            "Konta IKE/IKZE oraz polskie dywidendy są pomijane."
+        ),
+        "example": (
+            "Jeśli zaokrąglony podatek z Sekcji C wynosi 570 PLN, a dopłata z Sekcji G (poz. 47 − 48) "
+            "wynosi 48 PLN, kwota do przelewu na mikrorachunek podatkowy to 618 PLN."
+        ),
+    },
+}
+
+
+def get_localized_metric_copy(key: str, language: str = "en") -> dict[str, object]:
+    """Return localized title, summary, explanation, example, and ranges for a metric key."""
+    definition = METRIC_DEFINITIONS[key]
+    base = definition.to_dict()
+    base["formula_tex"] = FORMULA_TEX[key]
+    base["summary"] = INDICATOR_SUMMARY[key]
+    if str(language or "en").lower().startswith("pl") and key in METRIC_DEFINITIONS_PL:
+        pl = METRIC_DEFINITIONS_PL[key]
+        base["title"] = pl["title"]
+        base["summary"] = pl["summary"]
+        base["explanation"] = pl["explanation"]
+        base["example"] = pl["example"]
+        if "ranges" in pl and isinstance(pl["ranges"], list):
+            pl_ranges = pl["ranges"]
+            localized_ranges = []
+            for idx, orig in enumerate(definition.ranges):
+                if idx < len(pl_ranges):
+                    band_pl, meaning_pl = pl_ranges[idx]
+                    localized_ranges.append(
+                        {"band": band_pl, "meaning": meaning_pl, "tone": orig.tone}
+                    )
+                else:
+                    localized_ranges.append(asdict(orig))
+            base["ranges"] = localized_ranges
+    return base
+
+
+def definitions_json_map(language: str = "en") -> dict[str, dict[str, object]]:
+    """Serialize metric definitions, including offline MathJax source, in the requested language."""
     missing_tex = set(METRIC_DEFINITIONS) - set(FORMULA_TEX)
     missing_summary = set(METRIC_DEFINITIONS) - set(INDICATOR_SUMMARY)
     if missing_tex or missing_summary:
         raise KeyError(f"Indicator copy missing: tex={missing_tex} summary={missing_summary}")
-    for key, item in payload.items():
-        item["formula_tex"] = FORMULA_TEX[key]
-        item["summary"] = INDICATOR_SUMMARY[key]
-    return payload
+    return {key: get_localized_metric_copy(key, language) for key in METRIC_DEFINITIONS}

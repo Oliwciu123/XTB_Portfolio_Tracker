@@ -38,22 +38,22 @@ from stock_portfolio_tracker.paths import (
 from stock_portfolio_tracker.session import report_from_zip_path
 from stock_portfolio_tracker.zip_import import ZipImportError
 
-# Vibrant light fintech palette matching the interactive inner report UI
-BG = "#f4f7fc"
-SURFACE = "#ffffff"
-CARD = "#ffffff"
-CARD_HOVER = "#f8fafc"
-BORDER = "#cbd5e1"
-FG = "#0f172a"
-MUTED = "#64748b"
-ACCENT = "#4f46e5"
-ACCENT_SOFT = "#6366f1"
-ACCENT_ACTIVE = "#4338ca"
-ACCENT_HOVER = "#059669"
-DROP_BG = "#ffffff"
-DROP_BORDER = "#a5b4fc"
-DROP_HOVER_BG = "#eef2ff"
-DROP_HOVER_BORDER = "#4f46e5"
+# Warm Cream, Champagne Sand & Espresso Ink palette matching the report UI
+BG = "#F5EFE4"
+SURFACE = "#ECE3D2"
+CARD = "#FAF6EE"
+CARD_HOVER = "#EFE4D0"
+BORDER = "#E2D8C6"
+FG = "#1B1F24"
+MUTED = "#6B6153"
+ACCENT = "#A6824B"
+ACCENT_SOFT = "#D6BE96"
+ACCENT_ACTIVE = "#8B6A37"
+ACCENT_HOVER = "#2F7D57"
+DROP_BG = "#FAF6EE"
+DROP_BORDER = "#D0C2A8"
+DROP_HOVER_BG = "#EFE4D0"
+DROP_HOVER_BORDER = "#A6824B"
 
 _BRACED_PATH = re.compile(r"\{([^{}]+)\}")
 _QUOTED_OR_TOKEN = re.compile(r'"[^"]+"|\S+')
@@ -109,34 +109,38 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
 <title>Stock Portfolio Tracker</title>
 <style>
   :root {
-    --st-bg: #eef3fb;
-    --st-fg: #0f172a;
-    --st-muted: #64748b;
-    --st-card: rgba(255, 255, 255, 0.92);
-    --st-card-hover: #ffffff;
-    --st-card-border: rgba(15, 23, 42, 0.09);
-    --st-dash: rgba(79, 70, 229, 0.30);
-    --st-chip-bg: rgba(255, 255, 255, 0.86);
-    --st-chip-border: rgba(15, 23, 42, 0.07);
-    --st-icon-bg: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
-    --st-ctrl-bg: rgba(255, 255, 255, 0.92);
-    --st-dot: rgba(79, 70, 229, 0.11);
-    --st-recent-bg: rgba(255, 255, 255, 0.92);
+    --st-bg: #F5EFE4;
+    --st-fg: #1B1F24;
+    --st-muted: #6B6153;
+    --st-card: #FAF6EE;
+    --st-card-hover: #EFE4D0;
+    --st-card-border: #E2D8C6;
+    --st-dash: rgba(166, 130, 75, 0.45);
+    --st-chip-bg: #FAF6EE;
+    --st-chip-border: #E2D8C6;
+    --st-icon-bg: #ECE3D2;
+    --st-ctrl-bg: #FAF6EE;
+    --st-dot: rgba(166, 130, 75, 0.16);
+    --st-recent-bg: #FAF6EE;
+    --st-accent: #A6824B;
+    --st-gold: #C6A470;
   }
   html[data-theme="dark"] {
-    --st-bg: #0b1120;
-    --st-fg: #f1f5f9;
-    --st-muted: #94a3b8;
-    --st-card: rgba(19, 28, 49, 0.92);
-    --st-card-hover: #18233c;
-    --st-card-border: rgba(148, 163, 184, 0.16);
-    --st-dash: rgba(129, 140, 248, 0.42);
-    --st-chip-bg: rgba(22, 33, 56, 0.85);
-    --st-chip-border: rgba(148, 163, 184, 0.15);
-    --st-icon-bg: linear-gradient(135deg, rgba(79, 70, 229, 0.25) 0%, rgba(16, 185, 129, 0.2) 100%);
-    --st-ctrl-bg: rgba(19, 28, 49, 0.92);
-    --st-dot: rgba(129, 140, 248, 0.14);
-    --st-recent-bg: rgba(19, 28, 49, 0.92);
+    --st-bg: #171411;
+    --st-fg: #F4EDE1;
+    --st-muted: #B3A795;
+    --st-card: #26211B;
+    --st-card-hover: #2E271F;
+    --st-card-border: #3B342A;
+    --st-dash: rgba(212, 178, 122, 0.44);
+    --st-chip-bg: #201C17;
+    --st-chip-border: #3B342A;
+    --st-icon-bg: #201C17;
+    --st-ctrl-bg: #26211B;
+    --st-dot: rgba(212, 178, 122, 0.13);
+    --st-recent-bg: #26211B;
+    --st-accent: #D4B27A;
+    --st-gold: #DFC086;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -147,13 +151,13 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     overflow: hidden;
     background: var(--st-bg);
     color: var(--st-fg);
-    font-family: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: 'Inter', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
-  /* Zero-blur GPU-friendly ambient stage (60-120fps on WebView2) */
+  /* Restrained Editorial Paper Ambient Stage */
   .bg-stage {
     position: fixed;
     inset: 0;
@@ -161,17 +165,15 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     overflow: hidden;
     pointer-events: none;
     background:
-      radial-gradient(circle 540px at 14% 12%, rgba(99, 102, 241, 0.22) 0%, transparent 72%),
-      radial-gradient(circle 520px at 88% 16%, rgba(16, 185, 129, 0.20) 0%, transparent 72%),
-      radial-gradient(circle 480px at 50% 96%, rgba(219, 39, 119, 0.16) 0%, transparent 72%),
+      radial-gradient(circle 540px at 14% 12%, rgba(212, 178, 122, 0.18) 0%, transparent 72%),
+      radial-gradient(circle 520px at 88% 18%, rgba(212, 135, 76, 0.10) 0%, transparent 72%),
       var(--st-bg);
   }
   html[data-theme="dark"] .bg-stage {
     background:
-      radial-gradient(circle 560px at 14% 12%, rgba(99, 102, 241, 0.28) 0%, transparent 72%),
-      radial-gradient(circle 520px at 88% 16%, rgba(16, 185, 129, 0.22) 0%, transparent 72%),
-      radial-gradient(circle 500px at 50% 96%, rgba(219, 39, 119, 0.18) 0%, transparent 72%),
-      #0b1120;
+      radial-gradient(circle 540px at 14% 12%, rgba(212, 178, 122, 0.08) 0%, transparent 72%),
+      radial-gradient(circle 520px at 88% 18%, rgba(212, 135, 76, 0.06) 0%, transparent 72%),
+      #171411;
   }
   .bg-grid {
     position: absolute;
@@ -187,7 +189,7 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    padding: 72px 0 30px;
+    padding: 96px 0 30px;
     pointer-events: none;
   }
   .marquee-lane {
@@ -226,25 +228,82 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     border-radius: 50%;
     background: currentColor;
   }
-  .fc-indigo { color: #4f46e5; }
-  .fc-emerald { color: #059669; }
-  .fc-rose { color: #e11d48; }
-  .fc-violet { color: #7c3aed; }
-  .fc-sky { color: #0284c7; }
-  .fc-amber { color: #d97706; }
-  .fc-pink { color: #db2777; }
-  html[data-theme="dark"] .fc-indigo { color: #818cf8; }
-  html[data-theme="dark"] .fc-emerald { color: #34d399; }
-  html[data-theme="dark"] .fc-rose { color: #fb7185; }
-  html[data-theme="dark"] .fc-violet { color: #a78bfa; }
-  html[data-theme="dark"] .fc-sky { color: #38bdf8; }
-  html[data-theme="dark"] .fc-amber { color: #fbbf24; }
-  html[data-theme="dark"] .fc-pink { color: #f472b6; }
+  .fc-indigo { color: #1D2631; }
+  .fc-emerald { color: #2F7D57; }
+  .fc-rose { color: #C25648; }
+  .fc-violet { color: #526477; }
+  .fc-sky { color: #3A6B5C; }
+  .fc-amber { color: #A6824B; }
+  .fc-pink { color: #D4874C; }
+  html[data-theme="dark"] .fc-indigo { color: #E5CFA8; }
+  html[data-theme="dark"] .fc-emerald { color: #6EC494; }
+  html[data-theme="dark"] .fc-rose { color: #E07B6D; }
+  html[data-theme="dark"] .fc-violet { color: #8FA5BC; }
+  html[data-theme="dark"] .fc-sky { color: #7EB5A2; }
+  html[data-theme="dark"] .fc-amber { color: #D4B27A; }
+  html[data-theme="dark"] .fc-pink { color: #E0965C; }
+
+  /* Sleek Frameless Custom Window Bar */
+  .win-chrome-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 36px;
+    z-index: 999;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 0 14px;
+    background: transparent;
+    user-select: none;
+  }
+  .win-chrome-drag {
+    flex: 1 1 auto;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--st-muted);
+    cursor: default;
+  }
+  .win-chrome-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--st-accent);
+    flex-shrink: 0;
+  }
+  .win-chrome-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .win-ctrl-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--st-muted);
+    width: 30px;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.13s ease, color 0.13s ease;
+  }
+  .win-ctrl-btn:hover { background: rgba(100, 116, 139, 0.16); color: var(--st-fg); }
+  .win-ctrl-btn.is-close:hover { background: #e11d48; color: #ffffff; }
 
   /* Top-right Language & Theme Controls */
   .start-topbar {
     position: fixed;
-    top: 18px;
+    top: 46px;
     right: 22px;
     z-index: 5;
     display: flex;
@@ -276,8 +335,12 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .start-seg-btn:hover { color: var(--st-fg); }
   .start-seg-btn.active {
-    background: linear-gradient(135deg, #4f46e5, #6366f1);
-    color: #ffffff;
+    background: var(--st-fg);
+    color: var(--st-card);
+  }
+  html[data-theme="dark"] .start-seg-btn.active {
+    background: var(--st-accent);
+    color: #171411;
   }
   .start-theme-btn {
     display: inline-flex;
@@ -292,10 +355,10 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     font-weight: 700;
     font-family: inherit;
     cursor: pointer;
-    box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.18);
+    box-shadow: 0 4px 14px -8px rgba(74, 56, 30, 0.18);
     transition: transform 0.15s ease, border-color 0.15s ease;
   }
-  .start-theme-btn:hover { transform: translateY(-1px); border-color: #6366f1; }
+  .start-theme-btn:hover { transform: translateY(-1px); border-color: var(--st-accent); }
 
   .start-screen {
     position: relative;
@@ -315,92 +378,102 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
     align-items: center;
   }
   .brand-badge {
-    width: 58px;
-    height: 58px;
-    border-radius: 17px;
-    background: linear-gradient(135deg, #4f46e5 0%, #0284c7 52%, #059669 100%);
-    box-shadow: 0 14px 28px -10px rgba(79, 70, 229, 0.52);
+    width: 54px;
+    height: 54px;
+    border-radius: 12px;
+    background: var(--st-fg);
+    box-shadow: 0 8px 20px -10px rgba(37, 40, 32, 0.35);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #ffffff;
+    color: var(--st-card);
     margin-bottom: 16px;
+  }
+  html[data-theme="dark"] .brand-badge {
+    background: var(--st-accent);
+    color: #171411;
   }
   .upload-title {
     margin: 0 0 24px;
-    font-size: 30px;
-    font-weight: 800;
-    letter-spacing: -0.03em;
+    font-family: 'Newsreader', 'Lora', 'Georgia', 'Cambria', serif;
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     color: var(--st-fg);
   }
   .dropzone {
     width: 100%;
     background: var(--st-card);
-    border: 1.5px solid var(--st-card-border);
-    outline: 2px dashed var(--st-dash);
+    border: 1px solid var(--st-card-border);
+    outline: 1.5px dashed var(--st-dash);
     outline-offset: -10px;
-    border-radius: 24px;
+    border-radius: 14px;
     padding: 44px 28px 40px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 20px 44px -22px rgba(79, 70, 229, 0.24);
+    box-shadow: 0 10px 28px -18px rgba(37, 40, 32, 0.22);
     transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), outline-color 0.16s ease, background-color 0.16s ease;
   }
   .dropzone:hover,
   .dropzone.drag-active {
-    outline-color: #6366f1;
+    outline-color: var(--st-accent);
     background: var(--st-card-hover);
     transform: translateY(-2px);
   }
   .dropzone-icon-wrap {
-    width: 60px;
-    height: 60px;
-    border-radius: 17px;
+    width: 56px;
+    height: 56px;
+    border-radius: 12px;
     background: var(--st-icon-bg);
-    border: 1px solid rgba(99, 102, 241, 0.22);
+    border: 1px solid var(--st-card-border);
     display: flex;
     align-items: center;
     justify-content: center;
     margin-bottom: 16px;
   }
-  .dropzone-icon { width: 28px; height: 28px; color: #6366f1; }
+  .dropzone-icon { width: 26px; height: 26px; color: var(--st-accent); }
   .dropzone-heading {
     margin: 0 0 20px;
-    font-size: 19px;
-    font-weight: 750;
-    letter-spacing: -0.02em;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--st-fg);
   }
   .dropzone-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
-    color: #ffffff;
-    border: none;
-    border-radius: 12px;
-    padding: 11px 28px;
-    font-size: 14px;
-    font-weight: 700;
+    background: var(--st-fg);
+    color: var(--st-card);
+    border: 1px solid var(--st-fg);
+    border-radius: 8px;
+    padding: 10px 26px;
+    font-size: 13.5px;
+    font-weight: 600;
     font-family: inherit;
     cursor: pointer;
-    box-shadow: 0 10px 24px -8px rgba(124, 58, 237, 0.55);
-    transition: transform 0.15s ease, filter 0.15s ease;
+    box-shadow: none;
+    transition: transform 0.15s ease, opacity 0.15s ease;
   }
-  .dropzone-btn:hover { filter: brightness(1.07); transform: translateY(-1px); }
+  html[data-theme="dark"] .dropzone-btn {
+    background: var(--st-accent);
+    border-color: var(--st-accent);
+    color: #171411;
+  }
+  .dropzone-btn:hover { opacity: 0.9; transform: translateY(-1px); }
 
   /* Recent ZIP Quick-Open Card */
   .recent-file-bar {
     width: 100%;
     margin-top: 16px;
     padding: 11px 14px;
-    border-radius: 15px;
+    border-radius: 10px;
     background: var(--st-recent-bg);
     border: 1px solid var(--st-card-border);
-    box-shadow: 0 10px 24px -16px rgba(15, 23, 42, 0.22);
+    box-shadow: 0 4px 16px -12px rgba(37, 40, 32, 0.16);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -418,9 +491,9 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   .recent-file-badge {
     width: 34px;
     height: 34px;
-    border-radius: 10px;
-    background: rgba(79, 70, 229, 0.12);
-    color: #6366f1;
+    border-radius: 8px;
+    background: rgba(166, 130, 75, 0.16);
+    color: var(--st-accent);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -429,14 +502,14 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   .recent-file-meta { min-width: 0; }
   .recent-file-kicker {
     font-size: 10.5px;
-    font-weight: 750;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.06em;
     color: var(--st-muted);
   }
   .recent-file-name {
     font-size: 13.5px;
-    font-weight: 750;
+    font-weight: 600;
     color: var(--st-fg);
     white-space: nowrap;
     overflow: hidden;
@@ -444,30 +517,31 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   }
   .recent-file-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
   .recent-open-btn {
-    border: none;
-    border-radius: 9px;
-    padding: 7px 14px;
+    border: 1px solid var(--st-accent);
+    border-radius: 7px;
+    padding: 6px 14px;
     font-size: 12.5px;
-    font-weight: 750;
+    font-weight: 600;
     font-family: inherit;
-    background: linear-gradient(135deg, #059669, #0d9488);
-    color: #ffffff;
+    background: var(--st-accent);
+    color: #FFFEFA;
     cursor: pointer;
-    transition: transform 0.15s ease, filter 0.15s ease;
+    transition: transform 0.15s ease, opacity 0.15s ease;
   }
-  .recent-open-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  html[data-theme="dark"] .recent-open-btn { color: #171411; }
+  .recent-open-btn:hover { opacity: 0.9; transform: translateY(-1px); }
   .recent-clear-btn {
     border: 1px solid var(--st-card-border);
     background: transparent;
     color: var(--st-muted);
     width: 28px;
     height: 28px;
-    border-radius: 8px;
+    border-radius: 7px;
     font-size: 15px;
     line-height: 1;
     cursor: pointer;
   }
-  .recent-clear-btn:hover { color: #e11d48; border-color: rgba(225, 29, 72, 0.35); }
+  .recent-clear-btn:hover { color: #C45D55; border-color: rgba(196, 93, 85, 0.38); }
 
   .progress-wrap {
     width: 100%;
@@ -480,15 +554,15 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
   .progress-wrap.active { display: flex; }
   .progress-track {
     width: 100%;
-    height: 7px;
-    background: rgba(148, 163, 184, 0.24);
+    height: 5px;
+    background: var(--st-card-border);
     border-radius: 999px;
     overflow: hidden;
   }
   .progress-bar {
     width: 12%;
     height: 100%;
-    background: linear-gradient(90deg, #4f46e5, #059669, #db2777);
+    background: var(--st-accent);
     border-radius: 999px;
     transition: width 0.22s ease;
   }
@@ -544,6 +618,24 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
         <span class="float-chip fc-emerald">TWR &amp; XIRR</span>
         <span class="float-chip fc-amber">Monte Carlo 5K</span>
       </div>
+    </div>
+  </div>
+
+  <div class="win-chrome-bar" id="win-chrome-bar">
+    <div class="win-chrome-drag pywebview-drag-region" id="win-chrome-drag">
+      <span class="win-chrome-dot" aria-hidden="true"></span>
+      <span>Stock Portfolio Tracker</span>
+    </div>
+    <div class="win-chrome-controls">
+      <button type="button" class="win-ctrl-btn" id="win-btn-min" aria-label="Minimize">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"/></svg>
+      </button>
+      <button type="button" class="win-ctrl-btn" id="win-btn-max" aria-label="Maximize">
+        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+      </button>
+      <button type="button" class="win-ctrl-btn is-close" id="win-btn-close" aria-label="Close">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
+      </button>
     </div>
   </div>
 
@@ -668,6 +760,21 @@ _DESKTOP_START_HTML = """<!DOCTYPE html>
       persistPrefs();
     });
   }
+
+  const winChromeBar = document.getElementById('win-chrome-bar');
+  if (winChromeBar && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')) {
+    winChromeBar.style.display = 'none';
+    const topBar = document.querySelector('.start-topbar');
+    if (topBar) topBar.style.top = '18px';
+  }
+  const winMin = document.getElementById('win-btn-min');
+  const winMax = document.getElementById('win-btn-max');
+  const winClose = document.getElementById('win-btn-close');
+  const winDrag = document.getElementById('win-chrome-drag');
+  if (winMin) winMin.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_minimize) window.pywebview.api.window_minimize(); });
+  if (winMax) winMax.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_toggle_maximize) window.pywebview.api.window_toggle_maximize(); });
+  if (winClose) winClose.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_close) window.pywebview.api.window_close(); });
+  if (winDrag) winDrag.addEventListener('dblclick', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_toggle_maximize) window.pywebview.api.window_toggle_maximize(); });
 
   function showStatus(pct, message, isError) {
     progressWrap.classList.add('active');
@@ -831,6 +938,7 @@ class _LiveReportBridge:
         self._language = normalize_language(prefs.get("language"))
         self._theme = normalize_theme(prefs.get("theme"))
         self._window = None
+        self._is_maximized = False
         self._build_state = "idle"
         self._build_progress = 0
         self._build_message = ""
@@ -872,6 +980,35 @@ class _LiveReportBridge:
     def set_window(self, window) -> None:
         self._window = window
 
+    def window_minimize(self) -> dict[str, object]:
+        if self._window is not None:
+            try:
+                self._window.minimize()
+            except Exception:
+                pass
+        return {"ok": True}
+
+    def window_toggle_maximize(self) -> dict[str, object]:
+        if self._window is not None:
+            try:
+                if self._is_maximized:
+                    self._window.restore()
+                    self._is_maximized = False
+                else:
+                    self._window.maximize()
+                    self._is_maximized = True
+            except Exception:
+                pass
+        return {"ok": True, "maximized": self._is_maximized}
+
+    def window_close(self) -> dict[str, object]:
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+        return {"ok": True}
+
     def _data_dir(self) -> Path:
         if self._html_path is not None:
             candidate = self._html_path.parent.parent / "extracted"
@@ -897,7 +1034,10 @@ class _LiveReportBridge:
                 import webview
 
                 file_types = ("ZIP archive (*.zip)", "All files (*.*)")
-                dialog_type = getattr(webview, "OPEN_DIALOG", 10)
+                file_dialog_enum = getattr(webview, "FileDialog", None)
+                dialog_type = getattr(file_dialog_enum, "OPEN", None) or getattr(
+                    webview, "OPEN_DIALOG", 10
+                )
                 result = self._window.create_file_dialog(
                     dialog_type, allow_multiple=False, file_types=file_types
                 )
@@ -1558,6 +1698,35 @@ def _capture_readiness(window, ready_file: Path | None, report: bool) -> None:
     window.events.loaded += loaded
 
 
+def _apply_win11_frameless_polish(window) -> None:
+    """Apply subtle Windows 11 rounded corners to frameless pywebview windows when available."""
+    if sys.platform != "win32":
+        return
+
+    def _on_shown() -> None:
+        try:
+            import ctypes
+
+            hwnd = None
+            native = getattr(window, "native", None)
+            if native is not None and hasattr(native, "Handle"):
+                hwnd = int(native.Handle.ToInt64())
+            if not hwnd:
+                hwnd = ctypes.windll.user32.GetActiveWindow()
+            if hwnd:
+                pref = ctypes.c_int(2)  # DWMWCP_ROUND
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref)
+                )
+        except Exception:
+            pass
+
+    try:
+        window.events.shown += _on_shown
+    except Exception:
+        pass
+
+
 def open_report_window(
     html_path: Path,
     *,
@@ -1565,19 +1734,27 @@ def open_report_window(
     height: int = 860,
     capture_ready: Path | None = None,
 ) -> None:
-    """Show ``html_path`` in a native window."""
+    """Show ``html_path`` in a sleek frameless native window."""
     webview, gui = _prepare_webview()
+    prefs = load_ui_prefs()
     bridge = _LiveReportBridge(html_path)
+    window_bg = "#171411" if prefs["theme"] == "dark" else BG
+    use_frameless = sys.platform != "darwin"
     window = webview.create_window(
         "Stock Portfolio Tracker",
         url=html_path.resolve().as_uri(),
         width=width,
         height=height,
         min_size=(900, 640),
-        background_color=BG,
+        background_color=window_bg,
+        frameless=use_frameless,
+        easy_drag=False,
+        shadow=True,
+        resizable=True,
         js_api=bridge,
     )
     bridge.set_window(window)
+    _apply_win11_frameless_polish(window)
     _capture_readiness(window, capture_ready, report=True)
     if gui:
         webview.start(gui=gui)
@@ -1593,7 +1770,7 @@ def open_desktop_app(
     height: int = 760,
     capture_ready: Path | None = None,
 ) -> None:
-    """Open the modern HTML/CSS Fintech Dark Mode start screen in PyWebView and transition to the report."""
+    """Open the modern HTML/CSS start screen in a sleek frameless PyWebView window."""
     webview, gui = _prepare_webview()
     prefs = load_ui_prefs()
     start_dir = app_writable_root() / "data"
@@ -1605,7 +1782,8 @@ def open_desktop_app(
     )
 
     bridge = _LiveReportBridge(None, currency=currency)
-    window_bg = "#0b1120" if prefs["theme"] == "dark" else BG
+    window_bg = "#171411" if prefs["theme"] == "dark" else BG
+    use_frameless = sys.platform != "darwin"
     window = webview.create_window(
         "Stock Portfolio Tracker",
         url=start_file.resolve().as_uri(),
@@ -1613,9 +1791,14 @@ def open_desktop_app(
         height=height,
         min_size=(760, 560),
         background_color=window_bg,
+        frameless=use_frameless,
+        easy_drag=False,
+        shadow=True,
+        resizable=True,
         js_api=bridge,
     )
     bridge.set_window(window)
+    _apply_win11_frameless_polish(window)
     _capture_readiness(window, capture_ready, report=False)
     if initial_zip:
         bridge.start_zip_path(initial_zip)

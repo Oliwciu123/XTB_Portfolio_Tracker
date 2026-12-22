@@ -323,10 +323,10 @@ COMPANY_ANALYSIS_CSS = """
   flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
-  min-height: 196px;
-  padding: 24px 26px;
-  border-radius: 22px;
+  gap: 12px;
+  min-height: 132px;
+  padding: 20px 24px;
+  border-radius: 20px;
   text-align: left;
   font-family: inherit;
   cursor: pointer;
@@ -400,9 +400,9 @@ COMPANY_ANALYSIS_CSS = """
 .ca-tile-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   width: 100%;
-  gap: 10px;
+  gap: 14px;
 }
 .ca-tile-icon {
   width: 52px;
@@ -455,11 +455,31 @@ COMPANY_ANALYSIS_CSS = """
   gap: 8px;
 }
 .ca-tile-metric {
-  font-size: 19px;
-  font-weight: 850;
-  letter-spacing: -0.02em;
+  font-size: 25px;
+  font-weight: 900;
+  letter-spacing: -0.025em;
   color: var(--ca-ink);
+  font-variant-numeric: tabular-nums;
 }
+.ca-tile-metric.is-empty {
+  font-size: 14px;
+  font-weight: 650;
+  color: #64748b;
+}
+.ca-mon-del-mini {
+  appearance: none;
+  border: 1px solid rgba(225, 29, 72, 0.28);
+  background: rgba(255, 241, 242, 0.85);
+  color: #be123c;
+  border-radius: 7px;
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 10.4px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background-color 0.12s ease, transform 0.12s ease;
+}
+.ca-mon-del-mini:hover { background: #ffe4e6; transform: translateY(-1px); }
 .ca-tile-date {
   font-size: 11px;
   font-weight: 700;
@@ -629,20 +649,7 @@ def build_company_analysis_panel(
     monitor_lbl = "Monitoring i zapisane" if is_pl else "Saved & Monitor"
 
     t_qual_title = "Analiza miękka" if is_pl else "Soft Analysis"
-    t_qual_tag = "25 pytań · Dual-AI" if is_pl else "25 pts · Dual-AI"
-    t_qual_desc = (
-        "Ocena jakości biznesu, fosy i otoczenia w 3 kolumnach (Spółka · Produkt · Otoczenie) z audytem Gemini 4 Neon XHigh + Opus 5.5."
-        if is_pl
-        else "Business moat & quality scorecard in 3 columns (Company · Product · Environment) audited by Gemini 4 Neon XHigh + Opus 5.5."
-    )
-
     t_dcf_title = "Intrinsic Value (DCF)"
-    t_dcf_tag = "Wycena · Dual-AI DCF" if is_pl else "Valuation · Dual-AI DCF"
-    t_dcf_desc = (
-        "Wycena wartości wewnętrznej metodą DCF: 2 modele AI, rozbieżności danych, 3 scenariusze, wolny rok terminalny i analiza wrażliwości."
-        if is_pl
-        else "Intrinsic value via DCF: 2 independent AI models, data discrepancy review, 3 scenarios, free terminal year & sensitivity."
-    )
 
     return (
         '<section class="tab-panel" id="analysis" role="tabpanel">'
@@ -673,24 +680,19 @@ def build_company_analysis_panel(
         '<div class="co-picker-bar">'
         '<div class="co-picker-chips" id="ca-company-strip"></div>'
         "</div>"
-        # Centered Active Company Banner
+        # Centered Active Company Banner (Clean: Logo + Name + Ticker + Meta only)
         '<div class="co-active-banner" id="ca-company-banner"></div>'
-        # Two Interactive Split Tiles: Soft Analysis | Intrinsic Value (DCF)
+        # Two Interactive Split Tiles: Soft Analysis | Intrinsic Value (DCF) — Result Only!
         '<div class="ca-split-tiles" id="ca-split-tiles">'
         '<button type="button" class="ca-split-tile is-qual" id="ca-tile-qual" data-ca-mode="qual">'
         '<div class="ca-tile-top">'
         '<span class="ca-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>'
-        f'<span class="ca-tile-tag">{html_lib.escape(t_qual_tag)}</span>'
-        "</div>"
-        '<div class="ca-tile-body">'
         f'<span class="ca-tile-title">{html_lib.escape(t_qual_title)}</span>'
-        f'<span class="ca-tile-desc">{html_lib.escape(t_qual_desc)}</span>'
         "</div>"
         '<div class="ca-tile-foot">'
         '<span class="ca-tile-metric" id="ca-tile-qual-metric">—</span>'
-        '<span class="ca-tile-date" id="ca-tile-qual-date"></span>'
         "</div>"
         "</button>"
         '<button type="button" class="ca-split-tile is-dcf" id="ca-tile-dcf" data-ca-mode="dcf">'
@@ -698,15 +700,10 @@ def build_company_analysis_panel(
         '<span class="ca-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/></svg></span>'
-        f'<span class="ca-tile-tag">{html_lib.escape(t_dcf_tag)}</span>'
-        "</div>"
-        '<div class="ca-tile-body">'
         f'<span class="ca-tile-title">{html_lib.escape(t_dcf_title)}</span>'
-        f'<span class="ca-tile-desc">{html_lib.escape(t_dcf_desc)}</span>'
         "</div>"
         '<div class="ca-tile-foot">'
         '<span class="ca-tile-metric" id="ca-tile-dcf-metric">—</span>'
-        '<span class="ca-tile-date" id="ca-tile-dcf-date"></span>'
         "</div>"
         "</button>"
         "</div>"
@@ -871,26 +868,14 @@ COMPANY_ANALYSIS_SCRIPT = r"""
       function renderCompanyBanner() {
         if (!bannerEl) return;
         const m = companyMeta.get(activeSymbol) || { symbol: activeSymbol, company_name: activeSymbol, domain: '' };
-        const qs = getQualSummary(activeSymbol);
         const ds = getDcfSummary(activeSymbol);
         const name = String(m.company_name || activeSymbol).trim();
         const showTicker = name.toUpperCase() !== activeSymbol.toUpperCase();
         const metaParts = [];
         if (m.sector && m.sector !== 'Unknown') metaParts.push(m.sector);
         if (m.currency) metaParts.push(m.currency);
-        if (ds && ds.price != null && ds.price > 0) metaParts.push(fmtNum(ds.price, 2) + ' ' + (ds.currency || m.currency || 'USD'));
-
-        const qualPill = (qs && qs.saved)
-          ? '<span class="qual-date-pill">' + (isPl ? 'Analiza miękka: ' : 'Soft Analysis: ') + Number(qs.total).toFixed(1) + '/25' + (qs.savedAt ? (' · ' + qs.savedAt) : '') + '</span>'
-          : '<span class="co-chip-sym">' + (isPl ? 'Analiza miękka: brak zapisu' : 'Soft Analysis: not saved') + '</span>';
-
-        const dcfPill = (ds && ds.saved)
-          ? '<span class="qual-date-pill" id="ca-dcf-date-pill">DCF: ' + (ds.iv != null ? (fmtNum(ds.iv, 2) + ' ' + (ds.currency || 'USD')) : 'OK') + (ds.savedAt ? (' · ' + ds.savedAt) : '') + '</span>'
-          : '<span class="co-chip-sym" id="ca-dcf-date-pill">' + (isPl ? 'DCF: brak zapisu' : 'DCF: not saved') + '</span>';
-
-        const refreshHtml = (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.add_company_ticker)
-          ? '<button type="button" class="ca-refresh-mini" id="ca-refresh-company-btn">' + (isPl ? '↻ Odśwież dane' : '↻ Refresh data') + '</button>'
-          : '';
+        const px = (ds && ds.price != null && ds.price > 0) ? ds.price : m.price;
+        if (px != null && px > 0) metaParts.push(fmtNum(px, 2) + ' ' + ((ds && ds.currency) || m.currency || 'USD'));
 
         bannerEl.innerHTML =
           '<div class="co-active-row">' +
@@ -898,15 +883,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             '<span class="co-active-name">' + escHtml(name) + '</span>' +
             (showTicker ? '<span class="co-active-ticker">' + escHtml(activeSymbol) + '</span>' : '') +
           '</div>' +
-          (metaParts.length ? '<div class="co-active-meta">' + escHtml(metaParts.join(' · ')) + '</div>' : '') +
-          '<div class="ca-banner-pills">' + qualPill + dcfPill + refreshHtml + '</div>';
-
-        const refBtn = document.getElementById('ca-refresh-company-btn');
-        if (refBtn) {
-          refBtn.addEventListener('click', function() {
-            addOrLoadCompany(activeSymbol, true);
-          });
-        }
+          (metaParts.length ? '<div class="co-active-meta">' + escHtml(metaParts.join(' · ')) + '</div>' : '');
       }
 
       function renderSplitTileStats() {
@@ -914,25 +891,23 @@ COMPANY_ANALYSIS_SCRIPT = r"""
         const ds = getDcfSummary(activeSymbol);
         if (tileQualMetric) {
           if (qs && qs.saved) {
-            tileQualMetric.textContent = Number(qs.total).toFixed(1) + ' / 25 · ' + (qs.verdict || '');
+            tileQualMetric.textContent = Number(qs.total).toFixed(1) + ' / 25';
+            tileQualMetric.classList.remove('is-empty');
           } else {
-            tileQualMetric.textContent = isPl ? 'Otwórz kartę 25 pytań →' : 'Open 25-pt scorecard →';
+            tileQualMetric.textContent = isPl ? 'Brak analizy' : 'Not analyzed';
+            tileQualMetric.classList.add('is-empty');
           }
         }
-        if (tileQualDate) {
-          tileQualDate.textContent = (qs && qs.savedAt) ? qs.savedAt : '';
-        }
         if (tileDcfMetric) {
-          if (ds && ds.iv != null) {
+          if (ds && ds.saved && ds.iv != null) {
             const up = Number(ds.upsidePct || 0);
             const upTxt = (up >= 0 ? '+' : '') + up.toFixed(1) + '%';
             tileDcfMetric.textContent = fmtNum(ds.iv, 2) + ' ' + (ds.currency || 'USD') + ' (' + upTxt + ')';
+            tileDcfMetric.classList.remove('is-empty');
           } else {
-            tileDcfMetric.textContent = isPl ? 'Otwórz wycenę DCF →' : 'Open DCF model →';
+            tileDcfMetric.textContent = isPl ? 'Brak wyceny' : 'Not valued';
+            tileDcfMetric.classList.add('is-empty');
           }
-        }
-        if (tileDcfDate) {
-          tileDcfDate.textContent = (ds && ds.savedAt) ? ds.savedAt : '';
         }
       }
 
@@ -1009,7 +984,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
           const qLatest = row.qual_runs[0] || null;
           const dLatest = row.dcf_runs[0] || null;
 
-          let qualBox = '<div class="ca-mon-box is-qual"><div class="ca-mon-box-lbl"><span>' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + '</span></div><div class="ca-mon-box-val" style="opacity:0.5;">—</div><div class="ca-mon-box-meta">' + (isPl ? 'Jeszcze nie wykonano' : 'Not run yet') + '</div></div>';
+          let qualBox = '<div class="ca-mon-box is-qual"><div class="ca-mon-box-lbl"><span>' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + '</span></div><div class="ca-mon-box-val" style="opacity:0.45;">—</div></div>';
           if (qLatest) {
             const tot = (qLatest.totals && qLatest.totals.total != null) ? Number(qLatest.totals.total) : 0;
             const dms = Array.isArray(qLatest.dual_models) ? qLatest.dual_models : [];
@@ -1017,26 +992,24 @@ COMPANY_ANALYSIS_SCRIPT = r"""
               ? dms.map(function(m) { return (m.label.indexOf('Neon') !== -1 ? 'Neon' : 'Opus') + ': ' + Number(m.total).toFixed(1); }).join(' · ')
               : (qLatest.model || 'manual');
             const qDate = qLatest.saved_at || qLatest.updated_at || '';
-            const runsNote = row.qual_runs.length > 1 ? (' (' + row.qual_runs.length + ' ' + (isPl ? 'wersje' : 'runs') + ')') : '';
             qualBox =
               '<div class="ca-mon-box is-qual">' +
-                '<div class="ca-mon-box-lbl"><span>' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + escHtml(runsNote) + '</span><span>' + escHtml(qDate.slice(0, 10)) + '</span></div>' +
+                '<div class="ca-mon-box-lbl"><span>' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + (qDate ? (' · ' + escHtml(qDate.slice(0, 10))) : '') + '</span><button type="button" class="ca-mon-del-mini" data-mon-del-qual="' + escHtml(sym) + '">' + (isPl ? 'Usuń' : 'Delete') + '</button></div>' +
                 '<div class="ca-mon-box-val">' + tot.toFixed(1) + ' / 25</div>' +
                 '<div class="ca-mon-box-meta">' + escHtml(dmTxt) + '</div>' +
               '</div>';
           }
 
-          let dcfBox = '<div class="ca-mon-box is-dcf"><div class="ca-mon-box-lbl"><span>Intrinsic Value (DCF)</span></div><div class="ca-mon-box-val" style="opacity:0.5;">—</div><div class="ca-mon-box-meta">' + (isPl ? 'Jeszcze nie wyceniono' : 'Not valued yet') + '</div></div>';
+          let dcfBox = '<div class="ca-mon-box is-dcf"><div class="ca-mon-box-lbl"><span>Intrinsic Value (DCF)</span></div><div class="ca-mon-box-val" style="opacity:0.45;">—</div></div>';
           if (dLatest) {
             const ccy = dLatest.currency || row.currency || 'USD';
             const dDate = dLatest.saved_at || '';
-            const runsNote = row.dcf_runs.length > 1 ? (' (' + row.dcf_runs.length + ' ' + (isPl ? 'wersje' : 'runs') + ')') : '';
             let mainVal = '—';
             let subMeta = '';
             if (dLatest.manual_snapshot && dLatest.manual_snapshot.valuation) {
               const mv = dLatest.manual_snapshot.valuation;
               mainVal = fmtNum(mv.intrinsic_value, 2) + ' ' + ccy;
-              subMeta = (isPl ? 'Własny model · WACC ' : 'Manual · WACC ') + Number(mv.wacc_pct || 0).toFixed(2) + '%';
+              subMeta = 'WACC ' + Number(mv.wacc_pct || 0).toFixed(2) + '%';
             }
             if (Array.isArray(dLatest.models) && dLatest.models.length) {
               const parts = dLatest.models.map(function(m) {
@@ -1050,7 +1023,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             }
             dcfBox =
               '<div class="ca-mon-box is-dcf">' +
-                '<div class="ca-mon-box-lbl"><span>DCF' + escHtml(runsNote) + '</span><span>' + escHtml(dDate.slice(0, 10)) + '</span></div>' +
+                '<div class="ca-mon-box-lbl"><span>DCF' + (dDate ? (' · ' + escHtml(dDate.slice(0, 10))) : '') + '</span><button type="button" class="ca-mon-del-mini" data-mon-del-dcf="' + escHtml(sym) + '">' + (isPl ? 'Usuń' : 'Delete') + '</button></div>' +
                 '<div class="ca-mon-box-val">' + escHtml(mainVal) + '</div>' +
                 '<div class="ca-mon-box-meta">' + escHtml(subMeta) + '</div>' +
               '</div>';
@@ -1064,7 +1037,6 @@ COMPANY_ANALYSIS_SCRIPT = r"""
                   '<span class="ca-mon-name">' + escHtml(row.company_name) + '</span>' +
                   '<span class="co-chip-sym">' + escHtml(sym) + '</span>' +
                 '</div>' +
-                (row.latest_stamp ? '<span class="qual-date-pill">' + escHtml(row.latest_stamp) + '</span>' : '') +
               '</div>' +
               '<div class="ca-mon-cols">' + qualBox + dcfBox + '</div>' +
               '<div class="ca-mon-foot">' +
@@ -1072,7 +1044,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
                   '<button type="button" class="ca-mon-btn is-qual" data-mon-open-qual="' + escHtml(sym) + '">' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + '</button>' +
                   '<button type="button" class="ca-mon-btn is-dcf" data-mon-open-dcf="' + escHtml(sym) + '">' + (isPl ? 'Wycena DCF' : 'Open DCF') + '</button>' +
                 '</div>' +
-                '<button type="button" class="ca-mon-btn is-del" data-mon-del="' + escHtml(sym) + '">' + (isPl ? 'Usuń zapis' : 'Delete') + '</button>' +
+                (qLatest && dLatest ? '<button type="button" class="ca-mon-btn is-del" data-mon-del="' + escHtml(sym) + '">' + (isPl ? 'Usuń oba' : 'Delete both') + '</button>' : '') +
               '</div>' +
             '</div>'
           );
@@ -1098,6 +1070,38 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             openSavedCompany(sym, 'dcf');
           });
         });
+        monitorView.querySelectorAll('[data-mon-del-qual]').forEach(function(btn) {
+          btn.addEventListener('click', async function() {
+            const sym = btn.getAttribute('data-mon-del-qual');
+            if (!sym) return;
+            if (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.delete_qualitative_score) {
+              const res = await window.pywebview.api.delete_qualitative_score(sym, '');
+              if (res && res.ok) {
+                if (window.__sptQual && window.__sptQual.deleteLocalBySymbol) window.__sptQual.deleteLocalBySymbol(sym);
+                if (window.__sptQual && window.__sptQual.setArchive && Array.isArray(res.archive)) window.__sptQual.setArchive(res.archive);
+              }
+            } else if (window.__sptQual && window.__sptQual.deleteLocalBySymbol) {
+              window.__sptQual.deleteLocalBySymbol(sym);
+            }
+            refreshAllChrome();
+          });
+        });
+        monitorView.querySelectorAll('[data-mon-del-dcf]').forEach(function(btn) {
+          btn.addEventListener('click', async function() {
+            const sym = btn.getAttribute('data-mon-del-dcf');
+            if (!sym) return;
+            if (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.delete_dcf_analysis) {
+              const res = await window.pywebview.api.delete_dcf_analysis(sym, '');
+              if (res && res.ok) {
+                if (window.__sptDcf && window.__sptDcf.deleteLocalBySymbol) window.__sptDcf.deleteLocalBySymbol(sym);
+                if (window.__sptDcf && window.__sptDcf.setArchive && Array.isArray(res.archive)) window.__sptDcf.setArchive(res.archive);
+              }
+            } else if (window.__sptDcf && window.__sptDcf.deleteLocalBySymbol) {
+              window.__sptDcf.deleteLocalBySymbol(sym);
+            }
+            refreshAllChrome();
+          });
+        });
         monitorView.querySelectorAll('[data-mon-del]').forEach(function(btn) {
           btn.addEventListener('click', async function() {
             const sym = btn.getAttribute('data-mon-del');
@@ -1105,6 +1109,8 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             if (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.remove_monitored_company) {
               const res = await window.pywebview.api.remove_monitored_company(sym);
               if (res && res.ok) {
+                if (window.__sptQual && window.__sptQual.deleteLocalBySymbol) window.__sptQual.deleteLocalBySymbol(sym);
+                if (window.__sptDcf && window.__sptDcf.deleteLocalBySymbol) window.__sptDcf.deleteLocalBySymbol(sym);
                 if (window.__sptQual && window.__sptQual.setArchive && Array.isArray(res.qual_archive)) window.__sptQual.setArchive(res.qual_archive);
                 if (window.__sptDcf && window.__sptDcf.setArchive && Array.isArray(res.dcf_archive)) window.__sptDcf.setArchive(res.dcf_archive);
               }

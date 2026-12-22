@@ -18,7 +18,7 @@ Turn brokerage account exports into a clean, self-contained interactive dashboar
 > [Download for macOS (`StockPortfolioTracker-macOS.zip`)](https://github.com/Oliwciu123/XTB_Portfolio_Tracker/releases/latest/download/StockPortfolioTracker-macOS.zip) ·
 > [Release Notes (`v2.1.0`)](docs/RELEASE_NOTES_v2.1.0.md)
 
-![Stock Portfolio Tracker overview: vibrant light theme, centered navigation with circular hover previews, hero KPIs, and deposit-aware NAV curve](docs/images/dashboard.png)
+![Stock Portfolio Tracker overview: Editorial Finance warm cream and champagne-sand interface, persistent sidebar, hero NAV card with sparkline, and deposit-aware NAV curve](docs/images/dashboard.png)
 
 *All screenshots use the deterministic seeded demo (**January 2021 – November 2026**, 15 instruments, 284 cash operations). Every account, trade, quote, and FX path is fictional and includes drawdowns and losses.*
 
@@ -64,20 +64,25 @@ Built for production-minded engineering and strict financial privacy:
 
 > On Windows, building locally with `build_windows.bat` also installs a **Stock Portfolio Tracker** shortcut directly on your Desktop. See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) for full desktop and BYOK setup instructions.
 
-### Option 2: CLI & Python Workflow (`uv`)
+### Option 2: CLI & Desktop from Source (`uv` — Windows, macOS & Linux)
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run the offline demo in under a minute:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run the offline demo or launch the native desktop app (WKWebView on macOS, Edge WebView2 on Windows) in under a minute:
 
 ```sh
 git clone https://github.com/Oliwciu123/XTB_Portfolio_Tracker.git
 cd XTB_Portfolio_Tracker
+uv sync --locked --extra desktop
+uv run --extra desktop stock-portfolio-tracker-desktop
+```
+
+Or generate a standalone HTML report via CLI (`output/report.html`):
+
+```sh
 uv sync --locked
 uv run stock-portfolio-tracker --demo
 ```
 
-Open `output/report.html` in any browser. No brokerage account, API key, or network connection is needed after setup.
-
-- **Launch the desktop window from source:**
+- **Launch the desktop window in offline demo mode:**
   ```sh
   uv run --extra desktop stock-portfolio-tracker-desktop --demo
   ```
@@ -85,7 +90,7 @@ Open `output/report.html` in any browser. No brokerage account, API key, or netw
   ```sh
   uv run stock-portfolio-tracker --data-dir data --currency pln
   ```
-  *Yahoo Finance and NBP APIs provide market prices and FX rates; pass `--no-live` to skip current live quote fetches, or `--ai` to pre-seed an opening AI advisor review using your local `GOOGLE_API_KEY` (see [`.env.example`](.env.example)).*
+  *Yahoo Finance and NBP APIs provide market prices and FX rates; pass `--no-live` to skip current live quote fetches, or `--ai` to pre-seed an opening AI advisor review using your local Antigravity CLI (`agy`) or `GOOGLE_API_KEY` (see [`.env.example`](.env.example)).*
 
 ---
 
@@ -159,15 +164,15 @@ All financial formulas are transparent, documented, and locked down by regressio
 - **Return & Risk Metrics:**
   - `ROI = (NAV + Withdrawals − Gross Contributions) / Gross Contributions`
   - **MWR (XIRR):** Solves `Σ CFᵢ / (1 + r)^(daysᵢ / 365.25) = 0` across external flows.
-  - **Daily TWR:** `NAVₜ / (NAVₜ₋₁ + External Flowₜ) − 1`, chained geometrically for volatility, Sharpe, Sortino, Max Drawdown, Calmar, and historical 95% VaR (`r_f = 0%`).
-- **AI & Enrichment Layer:** `ai_advisor.py` + `enrichment.py` orchestrate anonymized portfolio serialization, 12-hour cached parallel Yahoo Finance + Finnhub fetching, and quota-aware Google Gemini REST calls exposed over the PyWebView JS bridge.
-- **PIT-38 Engine:** Exact `Decimal` arithmetic with per-account FIFO lot matching and official NBP Table A (`D-1`) exchange rates.
+  - **Daily TWR:** `NAVₜ / (NAVₜ₋₁ + External Flowₜ) − 1`, chained geometrically for volatility, Sharpe, Sortino, CAPM Jensen's Alpha, Max Drawdown, Calmar, and historical 95% VaR using a currency-aware risk-free rate (`PLN` 3.75% NBP, `USD` live 13-week T-Bill `^IRX` / 4.35%, `EUR` 2.75% ECB).
+- **AI & Stock Analysis Layer:** `ai_advisor.py`, `agy_bridge.py`, `dcf.py`, `qualitative.py`, and `enrichment.py` orchestrate anonymized portfolio serialization, 12-hour cached parallel Yahoo Finance + Finnhub fetching, dual-AI 25-point Soft Analysis and dynamic-WACC DCF valuation, and quota-aware AI chat exposed over the PyWebView JS bridge.
+- **PIT-38 Engine:** Exact `Decimal` arithmetic with per-account FIFO lot matching, T+1/T+2 settlement-year attribution (with `D-1` NBP Table A FX rates), Polish-dividend & IKE/IKZE exemptions, UPO 15% WHT credit cap, and Ordynacja Podatkowa integer-PLN rounding.
 
 Full specifications and audit cases live in [docs/METHODOLOGY.md](docs/METHODOLOGY.md), [docs/AUDIT.md](docs/AUDIT.md), and [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ```text
-src/stock_portfolio_tracker/   Parser (XTB), portfolio engine, PIT-38 calculator, AI advisor, market radar, HTML report & desktop shell
-tests/                         115+ unit, financial regression, AI/enrichment mock, and Playwright E2E UI tests
+src/stock_portfolio_tracker/   Parser (XTB), portfolio engine, PIT-38 calculator, DCF & 25-pt stock analysis, AI advisor, Editorial Finance HTML report & desktop shell
+tests/                         156+ unit, financial regression, tax, DCF/qualitative, AI/enrichment mock, and Playwright E2E UI tests
 examples/                      Deterministic fictional broker exports and synthetic market data
 scripts/                       Demo data generator, screenshot automation, Windows shortcut installer
 packaging/                     PyInstaller spec and portable Windows/macOS release builder

@@ -862,6 +862,7 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
         if is_pl
         else "AI Audit: Gemini 4 Neon XHigh + Opus 5.5"
     )
+    del_btn_lbl = "Usuń analizę" if is_pl else "Delete analysis"
 
     return (
         "<div id='qual' class='ca-subpanel' hidden>"
@@ -869,13 +870,17 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
         "<div class='dcf-topbar'>"
         "<div class='dcf-topbar-left'>"
         f"<span class='qual-badge'>{t('qual_badge')}</span>"
+        "<span class='qual-date-pill' id='qual-saved-date-pill' hidden></span>"
         "</div>"
         "<div class='dcf-topbar-right'>"
         f"<button type='button' id='qual-ai-btn' class='dcf-ai-btn'>{html_lib.escape(ai_btn_lbl)}</button>"
         f"<button type='button' id='qual-save-btn' class='qual-save-btn'>{t('qual_save')}</button>"
+        f"<button type='button' id='qual-delete-btn' class='ca-mon-btn is-del' hidden>{html_lib.escape(del_btn_lbl)}</button>"
         "</div>"
         "</div>"
         "<div id='qual-status-bar' class='dcf-status-bar' role='status' aria-live='polite'></div>"
+        "<div id='qual-empty-state' class='dcf-empty-state is-qual' hidden></div>"
+        "<div id='qual-content-body'>"
         "<div class='qual-hero-grid'>"
         "<div id='qual-score-card' class='qual-score-card'></div>"
         "<div id='qual-pillars-card' class='qual-pillars-card'></div>"
@@ -887,6 +892,7 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
         "<div id='qual-summary-wrap'></div>"
         "<div id='qual-disagreements-wrap'></div>"
         "<div id='qual-criteria-wrap' class='qual-pillars-stack'></div>"
+        "</div>"
         "</div>"
         "</div>"
     )
@@ -948,7 +954,11 @@ QUAL_SCRIPT = r"""
       const addBtn = document.getElementById('qual-add-btn');
       const aiBtn = document.getElementById('qual-ai-btn');
       const saveBtn = document.getElementById('qual-save-btn');
+      const deleteBtn = document.getElementById('qual-delete-btn');
       const statusBar = document.getElementById('qual-status-bar');
+      const savedDatePill = document.getElementById('qual-saved-date-pill');
+      const contentBody = document.getElementById('qual-content-body');
+      const emptyStateEl = document.getElementById('qual-empty-state');
       const scoreCard = document.getElementById('qual-score-card');
       const pillarsCard = document.getElementById('qual-pillars-card');
       const radarSvg = document.getElementById('qual-radar-svg');
@@ -966,11 +976,79 @@ QUAL_SCRIPT = r"""
       let activeSymbol = String(QUAL_DATA.default_symbol || orderedSymbols[0] || '').toUpperCase();
       let activeEvidence = {};
       let activeEval = null;
+      let manualQualOpen = false;
       let activeQualView = 'scorecard';
       let savedQualArchive = Array.isArray(QUAL_DATA.saved_archive) ? QUAL_DATA.saved_archive.slice() : [];
       let savedDcfArchive = (typeof DCF_DATA !== 'undefined' && DCF_DATA && Array.isArray(DCF_DATA.saved_archive))
         ? DCF_DATA.saved_archive.slice()
         : [];
+
+      function hasSavedQual(sym, evalObj) {
+        if (!evalObj || typeof evalObj !== 'object') return false;
+        if (evalObj.saved_at || evalObj.updated_at) return true;
+        if (Array.isArray(evalObj.dual_models) && evalObj.dual_models.length > 0) return true;
+        if (evalObj.model && evalObj.model !== 'manual') return true;
+        const key = String(sym || '').trim().toUpperCase();
+        if (key && savedQualArchive.some(function(a) { return a && String(a.symbol || '').toUpperCase() === key; })) return true;
+        return false;
+      }
+
+      function syncQualVisibility() {
+        const isPl = currentLang() === 'pl';
+        const hasAnalysis = hasSavedQual(activeSymbol, activeEval);
+        const showContent = hasAnalysis || manualQualOpen;
+        if (contentBody) contentBody.hidden = !showContent;
+        if (emptyStateEl) emptyStateEl.hidden = showContent;
+        if (saveBtn) saveBtn.hidden = !showContent;
+        if (deleteBtn) deleteBtn.hidden = !hasAnalysis;
+        if (savedDatePill) {
+          const stamp = activeEval && (activeEval.saved_at || activeEval.updated_at);
+          if (hasAnalysis && stamp) {
+            savedDatePill.textContent = (isPl ? 'Zapisano: ' : 'Saved: ') + stamp;
+            savedDatePill.hidden = false;
+          } else {
+            savedDatePill.textContent = '';
+            savedDatePill.hidden = true;
+          }
+        }
+        if (!showContent) {
+          if (scoreCard) scoreCard.innerHTML = '';
+          if (pillarsCard) pillarsCard.innerHTML = '';
+          if (radarSvg) radarSvg.innerHTML = '';
+          if (evStrip) { evStrip.innerHTML = ''; evStrip.style.display = 'none'; }
+          if (sumWrap) sumWrap.innerHTML = '';
+          if (disagreeWrap) disagreeWrap.innerHTML = '';
+          if (critWrap) critWrap.innerHTML = '';
+          if (emptyStateEl) {
+            const dispName = (activeEvidence && activeEvidence.company_name) || activeSymbol;
+            emptyStateEl.innerHTML =
+              '<div class="dcf-empty-icon">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+                  '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' +
+                '</svg>' +
+              '</div>' +
+              '<h3>' + escHtml(isPl ? ('Brak analizy miękkiej dla ' + dispName) : ('No soft analysis for ' + dispName)) + '</h3>' +
+              '<p>' + escHtml(isPl ? 'Dla tej spółki nie przeprowadzono jeszcze 25-punktowego audytu jakościowego. Uruchom audyt AI, aby modele Neon XHigh i Opus 5.5 oceniły spółkę, produkt i otoczenie rynkowe.' : 'No 25-point qualitative audit has been run for this company yet. Run the AI audit so Neon XHigh and Opus 5.5 evaluate the company, product, and competitive moat.') + '</p>' +
+              '<div class="dcf-empty-actions">' +
+                '<button type="button" class="dcf-ai-btn" id="qual-empty-run-ai">' + escHtml(isPl ? 'Uruchom analizę miękką (Neon XHigh + Opus 5.5)' : 'Run Soft Analysis (Neon XHigh + Opus 5.5)') + '</button>' +
+                '<button type="button" class="dcf-empty-manual-btn" id="qual-empty-manual">' + escHtml(isPl ? 'Oceń ręcznie (25 pytań)' : 'Score manually (25 criteria)') + '</button>' +
+              '</div>';
+            const runBtn = document.getElementById('qual-empty-run-ai');
+            if (runBtn && aiBtn) runBtn.addEventListener('click', function() { aiBtn.click(); });
+            const manBtn = document.getElementById('qual-empty-manual');
+            if (manBtn) {
+              manBtn.addEventListener('click', function() {
+                manualQualOpen = true;
+                activeEval = blankEvaluation(activeSymbol);
+                syncQualVisibility();
+                renderHeaderAndEvidence();
+                renderDisagreements();
+                renderCriteria();
+              });
+            }
+          }
+        }
+      }
 
       function currentLang() {
         return REPORT_LANG === 'pl' ? 'pl' : 'en';
@@ -1258,9 +1336,11 @@ QUAL_SCRIPT = r"""
             activeSymbol = sym;
             activeEvidence = (catalogMap.get(sym) && catalogMap.get(sym).evidence) || { symbol: sym, company_name: entry.company_name || sym, domain: entry.domain || '' };
             activeEval = JSON.parse(JSON.stringify(entry));
+            manualQualOpen = false;
             setQualView('scorecard');
             renderCompanyStrip();
             renderCompanyBanner();
+            syncQualVisibility();
             renderHeaderAndEvidence();
             renderDisagreements();
             renderCriteria();
@@ -1584,13 +1664,18 @@ QUAL_SCRIPT = r"""
         const rec = catalogMap.get(key) || { symbol: key, evidence: { symbol: key, company_name: key, domain: '' }, evaluation: null };
         activeSymbol = key;
         activeEvidence = rec.evidence || { symbol: key, company_name: key, domain: '' };
-        activeEval = rec.evaluation || loadLocalFallback(key) || blankEvaluation(key);
+        manualQualOpen = false;
+        const candidateEval = rec.evaluation || loadLocalFallback(key);
+        activeEval = hasSavedQual(key, candidateEval) ? candidateEval : null;
         setStatus('');
         renderCompanyStrip();
         renderCompanyBanner();
-        renderHeaderAndEvidence();
-        renderDisagreements();
-        renderCriteria();
+        syncQualVisibility();
+        if (activeEval) {
+          renderHeaderAndEvidence();
+          renderDisagreements();
+          renderCriteria();
+        }
       }
 
       async function addCustomCompany(symToAdd) {
@@ -1689,6 +1774,7 @@ QUAL_SCRIPT = r"""
             }
             renderCompanyStrip();
             renderCompanyBanner();
+            syncQualVisibility();
             renderHeaderAndEvidence();
             renderDisagreements();
             renderCriteria();
@@ -1737,6 +1823,7 @@ QUAL_SCRIPT = r"""
               }
               renderCompanyStrip();
               renderCompanyBanner();
+              syncQualVisibility();
               if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
               const stamp = (activeEval && activeEval.saved_at) ? (' (' + activeEval.saved_at + ')') : '';
               setStatus('<span class="dcf-pill-info">' + escHtml((isPl ? 'Zapisano w archiwum' : 'Saved to archive') + stamp) + '</span>');
@@ -1751,8 +1838,23 @@ QUAL_SCRIPT = r"""
           upsertLocalQualArchive(activeEval);
           renderCompanyStrip();
           renderCompanyBanner();
+          syncQualVisibility();
           if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
           setStatus('<span class="dcf-pill-info">' + escHtml((isPl ? 'Zapisano: ' : 'Saved: ') + nowIso) + '</span>');
+        });
+      }
+
+      if (deleteBtn) {
+        deleteBtn.addEventListener('click', async function() {
+          const sym = activeSymbol;
+          if (!sym) return;
+          if (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.delete_qualitative_score) {
+            const res = await window.pywebview.api.delete_qualitative_score(sym, '');
+            if (res && res.ok && Array.isArray(res.archive)) savedQualArchive = res.archive.slice();
+          }
+          window.__sptQual.deleteLocalBySymbol(sym);
+          if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
+          setStatus('');
         });
       }
 
@@ -1787,7 +1889,7 @@ QUAL_SCRIPT = r"""
           const key = String(sym || '').trim().toUpperCase();
           const rec = catalogMap.get(key);
           const evObj = (key === activeSymbol && activeEval) ? activeEval : (rec && rec.evaluation);
-          if (!evObj || (!evObj.saved_at && !evObj.updated_at && evObj.model === 'manual' && !savedQualArchive.some(function(a) { return String(a.symbol || '').toUpperCase() === key; }))) {
+          if (!hasSavedQual(key, evObj)) {
             return { saved: false, total: 0, verdict: '', savedAt: '' };
           }
           const totals = computeTotals(evObj);
@@ -1807,10 +1909,15 @@ QUAL_SCRIPT = r"""
         },
         deleteLocalBySymbol: function(sym) {
           const key = String(sym || '').trim().toUpperCase();
+          try { window.localStorage.removeItem('spt_qual_' + key); } catch (e) {}
           savedQualArchive = savedQualArchive.filter(function(e) { return String(e.symbol || '').toUpperCase() !== key; });
           const rec = catalogMap.get(key);
           if (rec) rec.evaluation = null;
-          if (key === activeSymbol) activeEval = blankEvaluation(key);
+          if (key === activeSymbol) {
+            activeEval = null;
+            manualQualOpen = false;
+            syncQualVisibility();
+          }
           updateArchiveBadge();
         }
       };

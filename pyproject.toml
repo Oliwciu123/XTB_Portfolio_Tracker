@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-desktop = ["pywebview>=5.1", "tkinterdnd2>=0.4"]
+desktop = ["pywebview>=5.1", "tkinterdnd2>=0.4; sys_platform != 'darwin'"]
 build = ["pyinstaller>=6.0"]
 notebook = ["notebook>=7.0", "ipykernel>=6.25", "ipywidgets>=8.0", "matplotlib>=3.7"]
 

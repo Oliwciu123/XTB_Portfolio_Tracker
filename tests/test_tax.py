@@ -273,7 +273,7 @@ def test_separate_commission_rows_and_legacy_close_trade_rows():
 
 
 def test_loss_year_and_dividend_wht_credit_cap_across_currencies():
-    """Section C losses yield 0 PLN Section C tax without offsetting dividends; >19% WHT caps at 19%."""
+    """Section C losses yield 0 PLN Section C tax without offsetting dividends; >15% foreign WHT caps at UPO 15%."""
     fx = pd.DataFrame(
         {
             "USDPLN": [4.0000, 3.8000],
@@ -328,8 +328,8 @@ def test_loss_year_and_dividend_wht_credit_cap_across_currencies():
         currency="EUR",
         transactions=[
             # German Dividend €100 on 2025-06-11 (D-1 = 4.30 -> 430.00 PLN gross; 19% = 81.70 PLN)
-            # German 26.38% WHT = -€26.38 (113.43 PLN) -> credit MUST cap at 81.70 PLN, 0 PLN due,
-            # and excess 31.73 PLN German tax MUST NOT reduce the 15.20 PLN owed on the US dividend!
+            # German 26.38% WHT = -€26.38 (113.43 PLN) -> UPO PL-DE caps credit at 15% (64.50 PLN),
+            # leaving 17.20 PLN (4%) due in Poland (excess over 15% is reclaimed from German BZSt, not PIT-38).
             _tx("e-d", "e1", "EUR", "dividend", "2025-06-11 13:00:00", "100.00", symbol="SAP.DE"),
             _tx(
                 "e-w",
@@ -357,12 +357,17 @@ def test_loss_year_and_dividend_wht_credit_cap_across_currencies():
     assert y2025.dividends_count == 3
     assert y2025.dividends_gross_pln == pytest.approx(380.00 + 430.00 + 215.00)
     assert y2025.dividends_wht_paid_pln == pytest.approx(57.00 + 113.43)
-    # Credited WHT = 57.00 (US) + 81.70 (DE capped at 19%!) + 0.00 (ETF) = 138.70 PLN
-    assert y2025.dividends_wht_credit_pln == pytest.approx(138.70)
-    # Net dividend tax to pay = 15.20 (US 4%) + 0.00 (DE) + 40.85 (ETF 19%) = 56.05 PLN
-    assert y2025.dividends_tax_due_pln == pytest.approx(56.05)
-    # Section C loss (-580 PLN) does not offset Section G dividend tax (56.05 PLN)
-    assert y2025.total_tax_due_pln == pytest.approx(56.05)
+    # Credited WHT = 57.00 (US 15%) + 64.50 (DE capped at UPO 15%!) + 0.00 (ETF) = 121.50 PLN
+    assert y2025.dividends_wht_credit_pln == pytest.approx(121.50)
+    # Net dividend tax to pay = 15.20 (US 4%) + 17.20 (DE 4%) + 40.85 (ETF 19%) = 73.25 PLN
+    assert y2025.dividends_tax_due_pln == pytest.approx(73.25)
+    # PIT-38 Section G statutory rounding: Poz. 47 = round(194.75) = 195, Poz. 48 = round(121.50) = 122 -> Poz. 49 = 73 PLN
+    assert y2025.dividends_polish_tax_19_rounded_pln == 195
+    assert y2025.dividends_wht_credit_rounded_pln == 122
+    assert y2025.dividends_tax_due_rounded_pln == 73
+    # Section C loss (-580 PLN) does not offset Section G dividend tax
+    assert y2025.total_tax_due_pln == pytest.approx(73.25)
+    assert y2025.total_tax_due_rounded_pln == 73
 
 
 def test_fifo_preserves_cost_basis_across_stock_splits():
@@ -502,3 +507,303 @@ def test_eurozone_xtb_suffixes_and_direct_pln_cash_ledger():
     )
     ledger = build_cash_ledger([pln_acc])
     assert ledger.deposits_pln == Decimal("2500.00")
+
+
+def test_cross_currency_us_and_gbx_trades_on_pln_account_use_pln_cash_amounts():
+    """Regression: selling a USD or GBX stock on a PLN account must use PLN cash proceeds, not USD/GBX quote price."""
+    pln_acc = Account(
+        account_id="pln-1",
+        currency="PLN",
+        transactions=[
+            # Buy 10 NVDA.US @ $100 on a PLN account (XTB debited 4,020.00 PLN including 0.5% FX)
+            _tx(
+                "b-us",
+                "pln-1",
+                "PLN",
+                "buy",
+                "2025-02-10 15:30:00",
+                "-4020.00",
+                symbol="NVDA.US",
+                shares=10,
+                price=100,
+            ),
+            # Sell 10 NVDA.US @ $120 on PLN account (XTB credited 4,800.00 PLN)
+            # Bug previously used 10 * 120 = 1,200 PLN revenue instead of 4,800 PLN!
+            _tx(
+                "s-us",
+                "pln-1",
+                "PLN",
+                "sell",
+                "2025-04-10 16:00:00",
+                "4800.00",
+                symbol="NVDA.US",
+                shares=10,
+                price=120,
+            ),
+            # Buy 100 UK stock quoted in GBX pence (250p = £2.50 -> 1,300.00 PLN) and sell @ 300p -> 1,560.00 PLN
+            _tx(
+                "b-uk",
+                "pln-1",
+                "PLN",
+                "buy",
+                "2025-03-03 10:00:00",
+                "-1300.00",
+                symbol="BARC.UK",
+                shares=100,
+                price=250,
+            ),
+            _tx(
+                "s-uk",
+                "pln-1",
+                "PLN",
+                "sell",
+                "2025-05-05 10:00:00",
+                "1560.00",
+                symbol="BARC.UK",
+                shares=100,
+                price=300,
+            ),
+        ],
+    )
+    pit = compute_pit38_report([pln_acc])
+    y2025 = pit.by_year[2025]
+    assert y2025.section_c_revenue_pln == pytest.approx(4800.00 + 1560.00)
+    assert y2025.section_c_costs_pln == pytest.approx(4020.00 + 1300.00)
+    assert y2025.section_c_income_pln == pytest.approx(780.00 + 260.00)
+    assert y2025.section_c_tax_rounded_pln == round(1040 * 0.19)
+
+
+def test_ike_ikze_accounts_and_polish_domestic_dividends_excluded_from_pit38(tmp_path):
+    """Regression: IKE/IKZE accounts and domestic GPW (.PL) dividends must not create Polish PIT-38 tax."""
+    from stock_portfolio_tracker.parser import load_csv
+
+    ike_csv = tmp_path / "IKE_99999999_2025-01-01_2025-12-31.csv"
+    ike_csv.write_text(
+        "Account number;99999999\n"
+        "Cash Operations\n"
+        "Type;Ticker;Instrument;Time;Amount;ID;Comment;Product\n"
+        "Stock purchase;PKN.PL;Orlen;2025-01-10 10:00:00;-1000,00;1;OPEN BUY 10 @ 100.00;My Trades\n"
+        "Stock sell;PKN.PL;Orlen;2025-06-10 10:00:00;1500,00;2;CLOSE BUY 10 @ 150.00;My Trades\n"
+        "Dividend;PKN.PL;Orlen;2025-07-10 10:00:00;200,00;3;Polish dividend;My Trades\n",
+        encoding="utf-8",
+    )
+    ike_acc = load_csv(ike_csv)
+    assert ike_acc.tax_exempt is True
+
+    # Regular taxable PLN account with:
+    # - domestic Polish dividend with 19% Polish WHT (excluded from PIT-38)
+    # - domestic Polish dividend credited net without WHT row (excluded from PIT-38 -> no double 19%!)
+    # - dual-listed foreign issuer on GPW (.PL) with 15% foreign WHT (kept in PIT-38 -> 4% due!)
+    taxable_pln = Account(
+        account_id="pln-std",
+        currency="PLN",
+        transactions=[
+            _tx(
+                "d1", "pln-std", "PLN", "dividend", "2025-05-15 10:00:00", "100.00", symbol="PKN.PL"
+            ),
+            _tx(
+                "w1",
+                "pln-std",
+                "PLN",
+                "withholding_tax",
+                "2025-05-15 10:01:00",
+                "-19.00",
+                symbol="PKN.PL",
+            ),
+            _tx(
+                "d2", "pln-std", "PLN", "dividend", "2025-06-20 10:00:00", "81.00", symbol="XTB.PL"
+            ),
+            _tx(
+                "d3", "pln-std", "PLN", "dividend", "2025-08-10 10:00:00", "100.00", symbol="PCO.PL"
+            ),
+            _tx(
+                "w3",
+                "pln-std",
+                "PLN",
+                "withholding_tax",
+                "2025-08-10 10:01:00",
+                "-15.00",
+                symbol="PCO.PL",
+            ),
+        ],
+    )
+
+    pit = compute_pit38_report([ike_acc, taxable_pln])
+    assert pit.excluded_tax_exempt_accounts == 1
+    assert pit.excluded_polish_dividends_count == 2
+    y2025 = pit.by_year[2025]
+    assert y2025.section_c_revenue_pln == 0.0
+    assert y2025.dividends_count == 1
+    assert y2025.dividends_tax_due_pln == pytest.approx(4.00)
+    assert y2025.total_tax_due_rounded_pln == 4
+
+
+def test_t1_t2_settlement_dates_year_boundary_and_nbp_rate():
+    """Regression: US T+1 & EU T+2 settlement dates govern both NBP D-1 rate and tax year at year-end."""
+    from datetime import date
+
+    from stock_portfolio_tracker.tax import settlement_date_for_trade
+
+    # US T+1 (since 2024-05-28): Dec 31, 2025 settles Jan 2, 2026 (skips Jan 1 holiday) -> 2026 tax year!
+    assert settlement_date_for_trade("AAPL.US", date(2025, 12, 31)) == date(2026, 1, 2)
+    # US T+1 normal Monday: May 5 settles May 6 -> D-1 NBP is May 5 (trade date itself!)
+    assert settlement_date_for_trade("AAPL.US", date(2025, 5, 5)) == date(2025, 5, 6)
+    # EU T+2: Dec 30, 2025 settles Jan 2, 2026 -> 2026 tax year!
+    assert settlement_date_for_trade("SAP.DE", date(2025, 12, 30)) == date(2026, 1, 2)
+
+    fx = pd.DataFrame(
+        {
+            "USDPLN": [3.9500, 4.0000, 4.0500, 4.1000],
+            "EURPLN": [4.2500, 4.3000, 4.3500, 4.4000],
+        },
+        index=pd.to_datetime(["2025-05-02", "2025-05-05", "2025-12-30", "2025-12-31"]),
+    )
+    acc = Account(
+        account_id="u-settle",
+        currency="USD",
+        transactions=[
+            # Buy on Mon 2025-05-05 -> settles Tue 2025-05-06 -> NBP D-1 = 2025-05-05 (4.0000, NOT Fri 3.95!)
+            _tx(
+                "b1",
+                "u-settle",
+                "USD",
+                "buy",
+                "2025-05-05 16:00:00",
+                "-1000.00",
+                symbol="AAPL.US",
+                shares=10,
+                price=100,
+            ),
+            # Sell on Wed 2025-12-31 -> settles Fri 2026-01-02 -> tax year 2026, NBP D-1 = 2025-12-31 (4.1000)
+            _tx(
+                "s1",
+                "u-settle",
+                "USD",
+                "sell",
+                "2025-12-31 18:00:00",
+                "1200.00",
+                symbol="AAPL.US",
+                shares=10,
+                price=120,
+            ),
+        ],
+    )
+    pit = compute_pit38_report([acc], fx=fx)
+    assert len(pit.fifo_matches) == 1
+    m = pit.fifo_matches[0]
+    assert m.buy_settlement_date == "2025-05-06"
+    assert m.buy_nbp_date == "2025-05-05"
+    assert m.buy_nbp_rate == pytest.approx(4.00)
+    assert m.sell_settlement_date == "2026-01-02"
+    assert m.sell_nbp_date == "2025-12-31"
+    assert m.tax_year == 2026
+    assert pit.by_year[2025].section_c_revenue_pln == 0.0
+    assert pit.by_year[2026].section_c_revenue_pln == pytest.approx(1200.00 * 4.10)
+    assert pit.by_year[2026].section_c_costs_pln == pytest.approx(1000.00 * 4.00)
+
+
+def test_cfd_close_trades_prior_year_loss_carryforward_and_uk_upo_cap():
+    """Regression: unpaired CFD close_trade rows enter Section C, 5-year losses offset future gains, UK UPO caps at 10%."""
+    fx = pd.DataFrame(
+        {
+            "USDPLN": [4.0000, 4.0000, 4.0000],
+            "GBPPLN": [5.0000, 5.0000, 5.0000],
+        },
+        index=pd.to_datetime(["2018-06-01", "2024-06-01", "2025-06-01"]),
+    )
+    acc = Account(
+        account_id="cfd-loss",
+        currency="USD",
+        transactions=[
+            # 2018 CFD loss -$500 (-2000 PLN) -> expires before 2025 (2025 - 2018 = 7 > 5 years!)
+            _tx(
+                "c-old",
+                "cfd-loss",
+                "USD",
+                "close_trade",
+                "2018-06-05 12:00:00",
+                "-500.00",
+                symbol="US100",
+            ),
+            # 2024 CFD loss -$250 (-1000 PLN) -> valid carryforward into 2025
+            _tx(
+                "c-24",
+                "cfd-loss",
+                "USD",
+                "close_trade",
+                "2024-06-05 12:00:00",
+                "-250.00",
+                symbol="US100",
+            ),
+            # 2025 CFD profit +$750 (+3000 PLN) -> after 1000 PLN loss from 2024, taxable base = 2000 PLN -> 19% = 380 PLN
+            _tx(
+                "c-25",
+                "cfd-loss",
+                "USD",
+                "close_trade",
+                "2025-06-05 12:00:00",
+                "750.00",
+                symbol="US100",
+            ),
+            # 2025 US dividend without W-8BEN (30% WHT): $100 = 400 PLN, 19% = 76 PLN, UPO cap 15% = 60 PLN -> 16 PLN due
+            _tx(
+                "d-us",
+                "cfd-loss",
+                "USD",
+                "dividend",
+                "2025-06-05 12:00:00",
+                "100.00",
+                symbol="MSFT.US",
+            ),
+            _tx(
+                "w-us",
+                "cfd-loss",
+                "USD",
+                "withholding_tax",
+                "2025-06-05 12:01:00",
+                "-30.00",
+                symbol="MSFT.US",
+            ),
+        ],
+    )
+    gbp_acc = Account(
+        account_id="uk-reit",
+        currency="GBP",
+        transactions=[
+            # 2025 UK REIT PID dividend £100 = 500 PLN, 20% WHT -> UPO PL-UK caps credit at 10% (50 PLN) -> 45 PLN due (9%)
+            _tx(
+                "d-uk",
+                "uk-reit",
+                "GBP",
+                "dividend",
+                "2025-06-05 12:00:00",
+                "100.00",
+                symbol="LAND.UK",
+            ),
+            _tx(
+                "w-uk",
+                "uk-reit",
+                "GBP",
+                "withholding_tax",
+                "2025-06-05 12:01:00",
+                "-20.00",
+                symbol="LAND.UK",
+            ),
+        ],
+    )
+    pit = compute_pit38_report([acc, gbp_acc], fx=fx)
+    y2024 = pit.by_year[2024]
+    y2025 = pit.by_year[2025]
+    assert y2024.cfd_count == 1
+    assert y2024.section_c_loss_pln == pytest.approx(1000.00)
+    assert y2024.section_c_tax_rounded_pln == 0
+
+    assert y2025.cfd_count == 1
+    assert y2025.section_c_revenue_pln == pytest.approx(3000.00)
+    assert y2025.prior_loss_deducted_pln == pytest.approx(1000.00)
+    assert y2025.section_c_tax_base_rounded_pln == 2000
+    assert y2025.section_c_tax_rounded_pln == 380
+    # Dividends: 16 PLN (US 30% WHT capped at 15%) + 45 PLN (UK 20% WHT capped at 10%) = 61 PLN
+    assert y2025.dividends_tax_due_pln == pytest.approx(61.00)
+    assert y2025.dividends_tax_due_rounded_pln == 61
+    assert y2025.total_tax_due_rounded_pln == 441

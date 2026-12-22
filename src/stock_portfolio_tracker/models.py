@@ -46,6 +46,7 @@ class Account:
     margin: Decimal | None = None
     free_margin: Decimal | None = None
     export_date: datetime | None = None
+    tax_exempt: bool = False
     transactions: list[Transaction] = field(default_factory=list)
 
 

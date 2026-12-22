@@ -72,10 +72,10 @@ _URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+")
 _MD_LINK_RE = re.compile(r"\[([^\]]{2,120})\]\((https?://[^\s)]+)\)")
 
 
-def _subprocess_creationflags() -> int:
+def _subprocess_kwargs() -> dict[str, Any]:
     if sys.platform == "win32":
-        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-    return 0
+        return {"creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))}
+    return {}
 
 
 def find_agy_executable() -> Path | None:
@@ -94,8 +94,10 @@ def find_agy_executable() -> Path | None:
         candidates.extend(
             [
                 Path.home() / ".local" / "bin" / "agy",
-                Path("/usr/local/bin/agy"),
+                Path.home() / ".antigravity" / "bin" / "agy",
                 Path("/opt/homebrew/bin/agy"),
+                Path("/usr/local/bin/agy"),
+                Path("/Applications/Antigravity.app/Contents/Resources/app/bin/agy"),
             ]
         )
 
@@ -165,8 +167,8 @@ def list_agy_models(force_refresh: bool = False) -> list[dict[str, str]]:
             errors="replace",
             timeout=10,
             env=_clean_agy_env(),
-            creationflags=_subprocess_creationflags(),
             check=False,
+            **_subprocess_kwargs(),
         )
     except Exception:
         return list(FALLBACK_AGY_MODELS)
@@ -322,8 +324,8 @@ def _invoke_agy_once(
                 timeout=max(60, int(timeout) + 30),
                 cwd=str(work_dir),
                 env=_clean_agy_env(),
-                creationflags=_subprocess_creationflags(),
                 check=False,
+                **_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(

@@ -45,15 +45,28 @@ def test_guides_reconcile_with_dashboard_cards(tmp_path: Path):
     cards = _card_values(report_path.read_text(encoding="utf-8"))
 
     daily = data.twr_returns.replace([np.inf, -np.inf], np.nan).dropna()
-    sharpe = math.sqrt(TRADING_DAYS) * float(daily.mean()) / float(daily.std(ddof=1))
+    rf_annual = float(data.risk.risk_free_annual)
+    assert rf_annual == pytest.approx(0.0375)
+    excess = daily - rf_annual / TRADING_DAYS
+    sharpe = math.sqrt(TRADING_DAYS) * float(excess.mean()) / float(excess.std(ddof=1))
+    downside = math.sqrt(float(np.minimum(excess, 0).pow(2).mean()))
+    sortino = math.sqrt(TRADING_DAYS) * float(excess.mean()) / downside
     volatility = float(daily.std(ddof=1)) * math.sqrt(TRADING_DAYS)
     roi = float(data.measures.gain) / float(data.measures.invested)
     assert sharpe == pytest.approx(float(data.risk.sharpe), rel=1e-9, abs=1e-9)
+    assert sortino == pytest.approx(float(data.risk.sortino), rel=1e-9, abs=1e-9)
     assert volatility == pytest.approx(float(data.risk.volatility_annual), rel=1e-9, abs=1e-9)
     assert roi == pytest.approx(float(data.measures.roi), rel=1e-12, abs=1e-12)
     assert guides["indicators"]["sharpe"]["check"]["result"] == pytest.approx(sharpe)
+    assert guides["indicators"]["sharpe"]["check"]["rf_annual"] == pytest.approx(rf_annual)
+    assert guides["indicators"]["sortino"]["check"]["result"] == pytest.approx(sortino)
+    assert guides["indicators"]["sortino"]["check"]["rf_annual"] == pytest.approx(rf_annual)
     assert guides["indicators"]["volatility"]["check"]["result"] == pytest.approx(volatility)
     assert guides["indicators"]["roi"]["check"]["result"] == pytest.approx(roi)
+    assert "<svg" in str(guides["indicators"]["sharpe"].get("visual_svg") or "")
+    assert "<svg" in str(guides["indicators"]["sortino"].get("visual_svg") or "")
+    assert "<svg" in str(guides["indicators"]["max_drawdown"].get("visual_svg") or "")
+    assert "<svg" in str(guides["indicators"]["var_95"].get("visual_svg") or "")
 
     xirr = guides["indicators"]["mwr_xirr"]["check"]["xirr"]
     days = guides["indicators"]["mwr_xirr"]["check"]["days"]

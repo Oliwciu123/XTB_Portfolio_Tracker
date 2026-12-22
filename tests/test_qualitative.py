@@ -491,16 +491,12 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
         # Preserve exact 5 Plotly chart invariant
         assert page.locator(".js-plotly-plot").count() == 5
 
-        # Open unified Company Analysis from 7-tile Hub -> verify 2 split tiles & search dropdown
+        # Open unified Stock Analysis from persistent sidebar -> verify 2 split tiles & search dropdown
         ca_tab = page.locator('.nav-cloud[data-target="analysis"]')
         ca_tab.click()
-        page.wait_for_timeout(480)
+        page.wait_for_timeout(320)
         assert page.locator("#analysis").is_visible()
-        ca_tab.hover()
-        preview = page.locator("#nav-hover-preview")
-        assert preview.is_visible()
-        assert "DCF" in preview.inner_text()
-        page.mouse.move(2, 2)
+        assert "DCF" in ca_tab.inner_text()
 
         # Two split tiles sit side-by-side inside Company Analysis before choosing a module
         t_qual = page.locator("#ca-tile-qual")
@@ -546,7 +542,7 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
         assert page.locator('[data-qual-sum="product"]').is_visible()
         assert page.locator('[data-qual-sum="environment"]').is_visible()
 
-        # Demo KO.US has dual-model Neon vs Opus comparison + disagreements panel + saved date pill
+        # Demo KO.US has dual-model Neon vs Opus comparison + disagreements panel + saved date inside #qual only
         ko_chip = page.locator('#ca-company-strip .co-chip[data-ca-sym="KO.US"]')
         if ko_chip.count():
             ko_chip.click()
@@ -555,19 +551,37 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
             assert page.locator(".qual-disagree-card").count() == 3
             assert "Gemini 4 Neon Extra High" in page.locator("#qual-score-card").inner_text()
             assert "Claude Opus 5.5 High" in page.locator("#qual-score-card").inner_text()
-            assert page.locator("#ca-company-banner .qual-date-pill").first.is_visible()
-            assert "2026-11-06" in page.locator("#ca-company-banner").inner_text()
+            assert page.locator("#ca-company-banner .qual-date-pill").count() == 0
+            assert page.locator("#qual-saved-date-pill").is_visible()
+            assert "2026-11-06" in page.locator("#qual-saved-date-pill").inner_text()
 
-        # Unified Saved & Monitor dashboard shows saved companies combining Soft Analysis + DCF
+        # Unified Saved & Monitor dashboard shows separate Delete buttons for Soft Analysis vs DCF
         assert int(page.locator("#ca-monitor-count").inner_text().strip()) >= 2
         page.locator("#ca-monitor-btn").click()
         page.wait_for_timeout(150)
         assert page.locator("#ca-monitor-view").is_visible()
         assert page.locator("#ca-monitor-view .ca-mon-card").count() >= 2
-        assert "2026-11-06 18:00 CET" in page.locator("#ca-monitor-view").inner_text()
-        page.locator("[data-mon-open-qual]").first.click()
+        assert "2026-11-06" in page.locator("#ca-monitor-view").inner_text()
+        assert page.locator("[data-mon-del-qual]").count() >= 2
+        assert page.locator("[data-mon-del-dcf]").count() >= 2
+
+        # Delete ONLY Soft Analysis for first card -> DCF remains intact, and Soft Analysis shows clean Empty State
+        first_sym = page.locator("[data-mon-del-qual]").first.get_attribute("data-mon-del-qual")
+        assert first_sym
+        page.locator(f'[data-mon-del-qual="{first_sym}"]').click()
         page.wait_for_timeout(150)
-        assert page.locator("#qual").is_visible()
+        assert page.locator(f'[data-mon-del-qual="{first_sym}"]').count() == 0
+        assert page.locator(f'[data-mon-del-dcf="{first_sym}"]').count() == 1
+        page.locator(f'[data-mon-open-qual="{first_sym}"]').click()
+        page.wait_for_timeout(150)
+        assert page.locator("#qual-empty-state").is_visible()
+        assert page.locator("#qual-content-body").is_hidden()
+        assert page.locator("#qual-total-score").count() == 0
+        # Manual scoring opt-in reveals 25 criteria cleanly
+        page.locator("#qual-empty-manual").click()
+        page.wait_for_timeout(150)
+        assert page.locator("#qual-content-body").is_visible()
+        assert page.locator(".qual-crit-row").count() == 25
 
         # Live manual score override updates total score & column sum immediately
         before_score = float(page.locator("#qual-total-score").inner_text().split()[0])
@@ -582,8 +596,28 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
             after_score = float(page.locator("#qual-total-score").inner_text().split()[0])
             assert after_score > before_score
 
-        # Polish report uses global Polish wording automatically without any local dropdown
+        # Polish report uses Polish wording everywhere — including KPI metric explanation popovers & worked guide!
         page.goto(report_pl_path.resolve().as_uri())
+        page.locator('.nav-cloud[data-target="overview"]').click()
+        page.wait_for_timeout(350)
+        page.locator('#overview .metric-info-btn[data-metric-key="nav"]').first.click()
+        page.wait_for_timeout(150)
+        pop_text = page.locator("#metric-popover").inner_text()
+        assert "Wartość aktywów netto portfela (NAV)" in pop_text
+        assert "Gotówka powiększona" in pop_text
+        assert "Dowiedz się więcej" in pop_text
+        assert "What it means" not in pop_text
+        page.locator("#metric-popover-learn").click()
+        page.wait_for_timeout(150)
+        guide_text = page.locator("#indicator-guide").inner_text()
+        assert "Wartość aktywów netto portfela (NAV)" in guide_text
+        assert "Co mierzy" in guide_text
+        assert "Ten portfel" in guide_text
+        assert "Gotówka + otwarte pozycje" in guide_text
+        assert "Cash + open holdings" not in guide_text
+        assert "What it measures" not in guide_text
+        page.locator("#guide-back").click()
+        page.wait_for_timeout(120)
         page.locator('.nav-cloud[data-target="analysis"]').click()
         page.wait_for_timeout(300)
         page.locator("#ca-tile-qual").click()

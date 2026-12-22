@@ -1,9 +1,9 @@
-"""Polish PIT-38 tax engine: FIFO capital gains, NBP Table A D-1 FX, and dividend WHT credits."""
+"""Polish PIT-38 tax engine: FIFO capital gains, T+1/T+2 settlement NBP D-1 FX, CFD, UPO WHT credits, and loss carryforward."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import pandas as pd
@@ -13,8 +13,52 @@ from stock_portfolio_tracker.models import Account, Transaction
 from stock_portfolio_tracker.prices import warsaw_today
 
 PIT38_TAX_RATE = Decimal("0.19")
+DEFAULT_UPO_WHT_CAP = Decimal("0.15")
+LOSS_CARRYFORWARD_YEARS = 5
+LOSS_ONETIME_CAP_PLN = Decimal("5000000.00")
 CENT = Decimal("0.01")
 SHARES_EPS = Decimal("0.00000001")
+US_T1_EFFECTIVE_DATE = date(2024, 5, 28)
+CA_T1_EFFECTIVE_DATE = date(2024, 5, 27)
+
+_POLISH_SUFFIXES = (".PL", ".WA", ".WSE")
+_US_SUFFIXES = (".US", ".USD")
+_CA_SUFFIXES = (".CA", ".TO")
+_UK_SUFFIXES = (".UK", ".GB", ".LSE")
+_JP_SUFFIXES = (".JP", ".T")
+_EUR_SUFFIXES = (".DE", ".FR", ".NL", ".ES", ".IT", ".PT", ".BE", ".AT", ".IE", ".FI", ".EUR")
+
+_SUFFIX_QUOTE_CURRENCY: dict[str, str] = {
+    "PL": "PLN",
+    "WA": "PLN",
+    "WSE": "PLN",
+    "US": "USD",
+    "USD": "USD",
+    "DE": "EUR",
+    "FR": "EUR",
+    "NL": "EUR",
+    "ES": "EUR",
+    "IT": "EUR",
+    "PT": "EUR",
+    "BE": "EUR",
+    "AT": "EUR",
+    "IE": "EUR",
+    "FI": "EUR",
+    "EUR": "EUR",
+    "UK": "GBX",
+    "GB": "GBX",
+    "LSE": "GBX",
+    "CH": "CHF",
+    "SW": "CHF",
+    "SE": "SEK",
+    "ST": "SEK",
+    "DK": "DKK",
+    "NO": "NOK",
+    "CZ": "CZK",
+    "JP": "JPY",
+    "CA": "CAD",
+    "TO": "CAD",
+}
 
 _COMMISSION_TOKENS = (
     "commission",
@@ -39,6 +83,82 @@ def _round_full_pln(val: Decimal) -> int:
     return int(val.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _instrument_quote_currency(symbol: str | None) -> str | None:
+    if not symbol or "." not in symbol:
+        return None
+    suffix = symbol.rsplit(".", 1)[-1].strip().upper()
+    return _SUFFIX_QUOTE_CURRENCY.get(suffix)
+
+
+def _price_matches_account_currency(
+    symbol: str | None,
+    account_currency: str,
+    gross_est: Decimal | None,
+    cash_flow: Decimal,
+) -> bool:
+    """Return True only when comment unit price is denominated in the account currency."""
+    if gross_est is None or gross_est <= 0:
+        return False
+    quote_ccy = _instrument_quote_currency(symbol)
+    acc_ccy = (account_currency or "").strip().upper()
+    if quote_ccy is not None and quote_ccy != acc_ccy:
+        return False
+    # Guard against unrecognized cross-currency or minor-unit (GBX pence) mismatches.
+    if cash_flow > Decimal("10"):
+        ratio = gross_est / cash_flow
+        if ratio < Decimal("0.75") or ratio > Decimal("1.35"):
+            return False
+    return True
+
+
+def _add_settlement_days(trade_day: date, days: int, *, include_dec26: bool = True) -> date:
+    """Advance ``trade_day`` by ``days`` settlement business days (skipping weekends & year-end holidays)."""
+    current = trade_day
+    added = 0
+    while added < days:
+        current += timedelta(days=1)
+        if current.weekday() >= 5:
+            continue
+        md = (current.month, current.day)
+        if md in ((1, 1), (12, 25)) or (include_dec26 and md == (12, 26)):
+            continue
+        added += 1
+    return current
+
+
+def settlement_date_for_trade(symbol: str | None, trade_day: date) -> date:
+    """Return stock/ETF legal ownership transfer date (US T+1 since 2024-05-28; EU/GPW T+2)."""
+    sym = (symbol or "").strip().upper()
+    if sym.endswith(_US_SUFFIXES):
+        cycle = 1 if trade_day >= US_T1_EFFECTIVE_DATE else 2
+        return _add_settlement_days(trade_day, cycle, include_dec26=False)
+    if sym.endswith(_CA_SUFFIXES):
+        cycle = 1 if trade_day >= CA_T1_EFFECTIVE_DATE else 2
+        return _add_settlement_days(trade_day, cycle, include_dec26=True)
+    return _add_settlement_days(trade_day, 2, include_dec26=True)
+
+
+def _treaty_wht_cap_rate(symbol: str | None) -> Decimal:
+    """Maximum creditable foreign dividend WHT rate under Poland's UPO treaties (Art. 30a ust. 9)."""
+    sym = (symbol or "").strip().upper()
+    if sym.endswith(_UK_SUFFIXES) or sym.endswith(_JP_SUFFIXES):
+        return Decimal("0.10")
+    return DEFAULT_UPO_WHT_CAP
+
+
+def _is_polish_domestic_dividend(symbol: str | None, currency: str, eff_wht_pct: float) -> bool:
+    """Detect domestic Polish GPW dividends settled by Polish payer (excluded from PIT-38)."""
+    sym = (symbol or "").strip().upper()
+    if not sym.endswith(_POLISH_SUFFIXES):
+        return False
+    # 19% Polish payer withholding settles the tax regardless of account currency.
+    if 18.5 <= eff_wht_pct <= 19.5:
+        return True
+    # Net PLN credit with 0 WHT row on a .PL stock is also domestic Polish dividend after payer tax.
+    # Dual-listed foreign issuers on GPW with non-19% foreign WHT (e.g. 15% LU/NL) remain taxable.
+    return (currency or "").strip().upper() == "PLN" and eff_wht_pct == 0.0
+
+
 @dataclass(frozen=True)
 class NbpRateLookup:
     currency: str
@@ -58,6 +178,7 @@ class _FifoLot:
     remaining_buy_comm_pln: Decimal
     nbp_rate: Decimal
     nbp_date: str
+    buy_settlement_date: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +207,8 @@ class FifoLotMatch:
     deductible_cost_pln: float
     revenue_pln: float
     gain_loss_pln: float
+    buy_settlement_date: str = ""
+    sell_settlement_date: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,6 +256,12 @@ class Pit38YearSummary:
     dividends_tax_due_rounded_pln: int
     total_tax_due_pln: float
     total_tax_due_rounded_pln: int
+    prior_loss_deducted_pln: float = 0.0
+    cfd_count: int = 0
+    cfd_revenue_pln: float = 0.0
+    cfd_costs_pln: float = 0.0
+    dividends_polish_tax_19_rounded_pln: int = 0
+    dividends_wht_credit_rounded_pln: int = 0
 
 
 @dataclass(frozen=True)
@@ -144,6 +273,8 @@ class Pit38Report:
     fifo_matches: list[FifoLotMatch]
     dividends: list[DividendTaxEntry]
     open_lots_count: int
+    excluded_tax_exempt_accounts: int = 0
+    excluded_polish_dividends_count: int = 0
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -154,6 +285,8 @@ class Pit38Report:
             "fifo_matches": [asdict(m) for m in self.fifo_matches],
             "dividends": [asdict(d) for d in self.dividends],
             "open_lots_count": self.open_lots_count,
+            "excluded_tax_exempt_accounts": self.excluded_tax_exempt_accounts,
+            "excluded_polish_dividends_count": self.excluded_polish_dividends_count,
         }
 
 
@@ -221,7 +354,10 @@ def _ensure_fx_for_tax(
 
     min_date = min(tx.timestamp for tx in all_txs).date().isoformat()
     max_date = (
-        (pd.Timestamp(max(tx.timestamp for tx in all_txs).date()) + pd.Timedelta(days=2))
+        min(
+            pd.Timestamp(max(tx.timestamp for tx in all_txs).date()) + pd.Timedelta(days=6),
+            warsaw_today() + pd.Timedelta(days=1),
+        )
         .date()
         .isoformat()
     )
@@ -263,11 +399,17 @@ def _build_summary(
     matches: list[FifoLotMatch],
     standalone_commissions_pln: Decimal,
     dividends: list[DividendTaxEntry],
+    *,
+    cfd_count: int = 0,
+    cfd_revenue_pln: Decimal = Decimal("0.00"),
+    cfd_costs_pln: Decimal = Decimal("0.00"),
+    prior_loss_deducted_pln: Decimal = Decimal("0.00"),
 ) -> Pit38YearSummary:
-    rev_dec = sum((Decimal(str(m.revenue_pln)) for m in matches), Decimal("0.00"))
+    rev_dec = sum((Decimal(str(m.revenue_pln)) for m in matches), Decimal("0.00")) + cfd_revenue_pln
     cost_dec = (
         sum((Decimal(str(m.deductible_cost_pln)) for m in matches), Decimal("0.00"))
         + standalone_commissions_pln
+        + cfd_costs_pln
     )
     comm_dec = (
         sum((Decimal(str(m.commission_pln)) for m in matches), Decimal("0.00"))
@@ -280,8 +422,11 @@ def _build_summary(
     inc_q = net_q if net_q > 0 else Decimal("0.00")
     loss_q = abs(net_q) if net_q < 0 else Decimal("0.00")
 
-    sec_c_tax_exact = _q2(inc_q * PIT38_TAX_RATE) if inc_q > 0 else Decimal("0.00")
-    sec_c_base_rounded = _round_full_pln(inc_q)
+    prior_ded_q = min(inc_q, max(Decimal("0.00"), _q2(prior_loss_deducted_pln)))
+    taxable_inc_q = max(Decimal("0.00"), _q2(inc_q - prior_ded_q))
+
+    sec_c_tax_exact = _q2(taxable_inc_q * PIT38_TAX_RATE) if taxable_inc_q > 0 else Decimal("0.00")
+    sec_c_base_rounded = _round_full_pln(taxable_inc_q)
     sec_c_tax_rounded = (
         _round_full_pln(Decimal(sec_c_base_rounded) * PIT38_TAX_RATE)
         if sec_c_base_rounded > 0
@@ -293,7 +438,11 @@ def _build_summary(
     div_wht_paid = _q2(sum((Decimal(str(d.wht_paid_pln)) for d in dividends), Decimal("0.00")))
     div_wht_cred = _q2(sum((Decimal(str(d.wht_credit_pln)) for d in dividends), Decimal("0.00")))
     div_due = _q2(sum((Decimal(str(d.tax_due_pln)) for d in dividends), Decimal("0.00")))
-    div_due_rounded = _round_full_pln(div_due)
+
+    # PIT-38 Section G (Art. 63 § 1 Ordynacja podatkowa): Poz. 47 & 48 rounded to full PLN, Poz. 49 = Poz. 47 - Poz. 48.
+    div_pl_19_rounded = _round_full_pln(div_pl_19)
+    div_wht_cred_rounded = min(div_pl_19_rounded, _round_full_pln(div_wht_cred))
+    div_due_rounded = max(0, div_pl_19_rounded - div_wht_cred_rounded)
 
     total_exact = _q2(sec_c_tax_exact + div_due)
     total_rounded = sec_c_tax_rounded + div_due_rounded
@@ -320,6 +469,12 @@ def _build_summary(
         dividends_tax_due_rounded_pln=div_due_rounded,
         total_tax_due_pln=float(total_exact),
         total_tax_due_rounded_pln=total_rounded,
+        prior_loss_deducted_pln=float(prior_ded_q),
+        cfd_count=cfd_count,
+        cfd_revenue_pln=float(_q2(cfd_revenue_pln)),
+        cfd_costs_pln=float(_q2(cfd_costs_pln)),
+        dividends_polish_tax_19_rounded_pln=div_pl_19_rounded,
+        dividends_wht_credit_rounded_pln=div_wht_cred_rounded,
     )
 
 
@@ -331,9 +486,12 @@ def compute_pit38_report(
     use_cache: bool = True,
     allow_boundary_fallback: bool = False,
     last_date: date | pd.Timestamp | None = None,
+    use_settlement_dates: bool = True,
 ) -> Pit38Report:
-    """Compute Polish PIT-38 capital-gains (FIFO) and dividend tax settlements across all years."""
-    all_txs = [tx for acc in accounts for tx in acc.transactions]
+    """Compute Polish PIT-38 capital-gains (FIFO + CFD) and foreign dividend tax settlements."""
+    taxable_accounts = [acc for acc in accounts if not getattr(acc, "tax_exempt", False)]
+    excluded_tax_exempt_accounts = len(accounts) - len(taxable_accounts)
+    all_txs = [tx for acc in taxable_accounts for tx in acc.transactions]
     if not all_txs:
         empty_sum = _build_summary(0, False, [], Decimal("0.00"), [])
         return Pit38Report(
@@ -344,22 +502,28 @@ def compute_pit38_report(
             fifo_matches=[],
             dividends=[],
             open_lots_count=0,
+            excluded_tax_exempt_accounts=excluded_tax_exempt_accounts,
+            excluded_polish_dividends_count=0,
         )
 
-    fx_df = _ensure_fx_for_tax(accounts, fx, use_cache=use_cache)
+    fx_df = _ensure_fx_for_tax(taxable_accounts, fx, use_cache=use_cache)
 
-    # Index paired close_trade rows per (account_id, symbol, date)
+    # Index paired close_trade rows per (account_id, symbol, date); unpaired ones are CFD closures.
     close_trades_by_key: dict[tuple[str, str, date], list[Transaction]] = {}
+    symbolless_close_trades: list[Transaction] = []
     commission_txs: list[Transaction] = []
     trade_txs: list[Transaction] = []
     dividend_txs: list[Transaction] = []
     wht_txs: list[Transaction] = []
 
-    for acc in accounts:
+    for acc in taxable_accounts:
         for tx in acc.transactions:
-            if tx.type == "close_trade" and tx.symbol:
-                key = (tx.account_id, tx.symbol, tx.timestamp.date())
-                close_trades_by_key.setdefault(key, []).append(tx)
+            if tx.type == "close_trade":
+                if tx.symbol:
+                    key = (tx.account_id, tx.symbol, tx.timestamp.date())
+                    close_trades_by_key.setdefault(key, []).append(tx)
+                else:
+                    symbolless_close_trades.append(tx)
             elif _is_commission_tx(tx):
                 commission_txs.append(tx)
             elif tx.type in ("buy", "sell") and tx.symbol and tx.shares:
@@ -385,13 +549,6 @@ def compute_pit38_report(
 
     for comm_tx in sorted(commission_txs, key=lambda t: t.timestamp):
         comm_orig = abs(comm_tx.amount)
-        nbp = lookup_nbp_d_minus_1_rate(
-            comm_tx.currency,
-            comm_tx.timestamp,
-            fx_df,
-            allow_boundary_fallback=allow_boundary_fallback,
-        )
-        comm_pln = comm_orig * nbp.rate
         candidates = trades_by_key_day.get(
             (comm_tx.account_id, comm_tx.symbol or "", comm_tx.timestamp.date()), []
         )
@@ -403,9 +560,28 @@ def compute_pit38_report(
                     0 if t.type == "sell" else 1,
                 ),
             )
+            comm_ref_day = (
+                settlement_date_for_trade(target_tx.symbol, target_tx.timestamp.date())
+                if use_settlement_dates
+                else comm_tx.timestamp.date()
+            )
+            nbp = lookup_nbp_d_minus_1_rate(
+                comm_tx.currency,
+                comm_ref_day,
+                fx_df,
+                allow_boundary_fallback=allow_boundary_fallback,
+            )
+            comm_pln = comm_orig * nbp.rate
             target_map = sell_extra_comm if target_tx.type == "sell" else buy_extra_comm
             target_map.setdefault(id(target_tx), []).append((comm_orig, comm_pln))
         else:
+            nbp = lookup_nbp_d_minus_1_rate(
+                comm_tx.currency,
+                comm_tx.timestamp,
+                fx_df,
+                allow_boundary_fallback=allow_boundary_fallback,
+            )
+            comm_pln = comm_orig * nbp.rate
             yr = comm_tx.timestamp.year
             standalone_comm_by_year[yr] = standalone_comm_by_year.get(yr, Decimal("0.00")) + _q2(
                 comm_pln
@@ -433,6 +609,7 @@ def compute_pit38_report(
         symbol = tx.symbol or ""
         lot_key = (tx.account_id, symbol)
         tx_day = tx.timestamp.date()
+        settle_day = settlement_date_for_trade(symbol, tx_day) if use_settlement_dates else tx_day
 
         # Apply stock splits effective on or before tx_day strictly to lots opened before sp_date.
         if symbol in split_events:
@@ -449,7 +626,7 @@ def compute_pit38_report(
         shares = Decimal(str(tx.shares))
         nbp = lookup_nbp_d_minus_1_rate(
             tx.currency,
-            tx.timestamp,
+            settle_day,
             fx_df,
             allow_boundary_fallback=allow_boundary_fallback,
         )
@@ -462,16 +639,19 @@ def compute_pit38_report(
                 if tx.price is not None
                 else None
             )
+            same_ccy = _price_matches_account_currency(symbol, tx.currency, gross_est, cash_outflow)
 
             if explicit_comm is not None:
-                if gross_est is not None and abs(
-                    cash_outflow - (gross_est + explicit_comm)
-                ) <= Decimal("0.02"):
+                if (
+                    same_ccy
+                    and gross_est is not None
+                    and abs(cash_outflow - (gross_est + explicit_comm)) <= Decimal("0.02")
+                ):
                     principal_orig = cash_outflow - explicit_comm
                 else:
                     principal_orig = cash_outflow
                 buy_comm_orig = explicit_comm
-            elif gross_est is not None and cash_outflow > gross_est + CENT:
+            elif same_ccy and gross_est is not None and cash_outflow > gross_est + CENT:
                 principal_orig = gross_est
                 buy_comm_orig = cash_outflow - gross_est
             else:
@@ -486,7 +666,9 @@ def compute_pit38_report(
                 buy_comm_pln += ex_pln
 
             unit_price = (
-                Decimal(str(tx.price)) if tx.price is not None else (principal_orig / shares)
+                Decimal(str(tx.price))
+                if (same_ccy and tx.price is not None)
+                else (principal_orig / shares)
             )
             open_lots.setdefault(lot_key, []).append(
                 _FifoLot(
@@ -500,6 +682,7 @@ def compute_pit38_report(
                     remaining_buy_comm_pln=buy_comm_pln,
                     nbp_rate=nbp.rate,
                     nbp_date=nbp.effective_date,
+                    buy_settlement_date=settle_day.isoformat(),
                 )
             )
 
@@ -515,18 +698,25 @@ def compute_pit38_report(
             close_pnl = paired_close.amount if paired_close is not None else Decimal("0")
 
             explicit_comm = abs(Decimal(str(tx.commission))) if tx.commission is not None else None
-            if tx.price is not None:
-                gross_proceeds_orig = (shares * Decimal(str(tx.price))).quantize(
-                    CENT, rounding=ROUND_HALF_UP
-                )
-                net_cash = tx.amount + close_pnl
+            net_cash = max(Decimal("0.00"), tx.amount + close_pnl)
+            gross_est = (
+                (shares * Decimal(str(tx.price))).quantize(CENT, rounding=ROUND_HALF_UP)
+                if tx.price is not None
+                else None
+            )
+            same_ccy = _price_matches_account_currency(symbol, tx.currency, gross_est, net_cash)
+
+            if same_ccy and gross_est is not None:
+                gross_proceeds_orig = gross_est
                 embedded_comm = (
                     gross_proceeds_orig - net_cash
                     if (gross_proceeds_orig - net_cash) > CENT
                     else Decimal("0")
                 )
             else:
-                gross_proceeds_orig = abs(tx.amount) + close_pnl
+                # Cross-currency trade (e.g. US stock sold on PLN account) or GBX quote:
+                # net_cash is already settled in tx.currency by XTB.
+                gross_proceeds_orig = net_cash
                 embedded_comm = Decimal("0")
 
             if explicit_comm is not None:
@@ -545,7 +735,9 @@ def compute_pit38_report(
             total_revenue_pln_q = _q2(gross_proceeds_orig * nbp.rate)
             total_sell_comm_pln_q = _q2(sell_comm_pln_total)
             sell_unit_price = (
-                Decimal(str(tx.price)) if tx.price is not None else (gross_proceeds_orig / shares)
+                Decimal(str(tx.price))
+                if (same_ccy and tx.price is not None)
+                else (gross_proceeds_orig / shares)
             )
 
             to_sell = shares
@@ -617,7 +809,7 @@ def compute_pit38_report(
 
                 fifo_matches.append(
                     FifoLotMatch(
-                        tax_year=tx.timestamp.year,
+                        tax_year=settle_day.year,
                         account_id=tx.account_id,
                         symbol=symbol,
                         currency=tx.currency.upper(),
@@ -641,8 +833,34 @@ def compute_pit38_report(
                         deductible_cost_pln=float(ded_cost_pln),
                         revenue_pln=float(slice_rev_pln),
                         gain_loss_pln=float(gain_pln),
+                        buy_settlement_date=lot.buy_settlement_date,
+                        sell_settlement_date=settle_day.isoformat(),
                     )
                 )
+
+    # Unpaired close_trade rows are standalone CFD / derivative closures taxed in Section C (T+0).
+    cfd_revenue_by_year: dict[int, Decimal] = {}
+    cfd_costs_by_year: dict[int, Decimal] = {}
+    cfd_count_by_year: dict[int, int] = {}
+    unpaired_close_trades = [
+        ct for bucket in close_trades_by_key.values() for ct in bucket
+    ] + symbolless_close_trades
+    for ct in sorted(unpaired_close_trades, key=lambda t: t.timestamp):
+        if ct.amount == 0:
+            continue
+        ct_nbp = lookup_nbp_d_minus_1_rate(
+            ct.currency,
+            ct.timestamp,
+            fx_df,
+            allow_boundary_fallback=allow_boundary_fallback,
+        )
+        ct_pln = _q2(abs(ct.amount) * ct_nbp.rate)
+        yr = ct.timestamp.year
+        cfd_count_by_year[yr] = cfd_count_by_year.get(yr, 0) + 1
+        if ct.amount > 0:
+            cfd_revenue_by_year[yr] = cfd_revenue_by_year.get(yr, Decimal("0.00")) + ct_pln
+        else:
+            cfd_costs_by_year[yr] = cfd_costs_by_year.get(yr, Decimal("0.00")) + ct_pln
 
     # Pair withholding_tax rows with dividend rows on (account_id, symbol) within [-2, +7] days
     dividend_txs.sort(key=lambda t: t.timestamp)
@@ -668,6 +886,7 @@ def compute_pit38_report(
             paired_whts[best_idx].append(wtx)
 
     dividend_entries: list[DividendTaxEntry] = []
+    excluded_polish_dividends_count = 0
     for idx, dtx in enumerate(dividend_txs):
         div_nbp = lookup_nbp_d_minus_1_rate(
             dtx.currency,
@@ -701,10 +920,17 @@ def compute_pit38_report(
 
         wht_orig_q = max(Decimal("0.00"), _q2(wht_orig_net))
         wht_paid_pln = max(Decimal("0.00"), _q2(wht_pln_net))
-        # Foreign WHT credit capped at 19% Polish flat tax per dividend payment (Art. 30a ust. 9 PIT)
-        wht_credit_pln = min(wht_paid_pln, pl_tax_19)
-        tax_due_pln = max(Decimal("0.00"), _q2(pl_tax_19 - wht_credit_pln))
         eff_wht_pct = float(wht_orig_q / gross_orig * 100) if gross_orig > 0 else 0.0
+
+        # Polish domestic GPW dividends have 19% withheld by Polish payer and are NOT reported on PIT-38.
+        if _is_polish_domestic_dividend(dtx.symbol, dtx.currency, eff_wht_pct):
+            excluded_polish_dividends_count += 1
+            continue
+
+        # Foreign WHT credit capped at UPO treaty rate (standard 15%; UK/JP 10%) per Art. 30a ust. 9 PIT.
+        treaty_cap_pln = _q2(gross_pln * _treaty_wht_cap_rate(dtx.symbol))
+        wht_credit_pln = min(wht_paid_pln, treaty_cap_pln, pl_tax_19)
+        tax_due_pln = max(Decimal("0.00"), _q2(pl_tax_19 - wht_credit_pln))
 
         dividend_entries.append(
             DividendTaxEntry(
@@ -732,25 +958,135 @@ def compute_pit38_report(
     min_yr = min(tx.timestamp.year for tx in all_txs)
     max_tx_date = max(tx.timestamp.date() for tx in all_txs)
     ref_end_date = pd.Timestamp(last_date).date() if last_date is not None else max_tx_date
-    max_yr = max(max_tx_date.year, ref_end_date.year)
-    available_years = list(range(max_yr, min_yr - 1, -1))
+    match_max_yr = max((m.tax_year for m in fifo_matches), default=min_yr)
+    max_yr = max(max_tx_date.year, ref_end_date.year, match_max_yr)
+    chronological_years = list(range(min_yr, max_yr + 1))
+    available_years = list(reversed(chronological_years))
     current_cal_year = int(warsaw_today().year)
 
+    # Process years chronologically to apply 5-year Section C loss carryforward (Art. 9 ust. 3 PIT).
+    loss_buckets: list[tuple[int, Decimal]] = []
     by_year: dict[int, Pit38YearSummary] = {}
-    for yr in available_years:
+    for yr in chronological_years:
         yr_matches = [m for m in fifo_matches if m.tax_year == yr]
         yr_divs = [d for d in dividend_entries if d.tax_year == yr]
         yr_comm = standalone_comm_by_year.get(yr, Decimal("0.00"))
+        yr_cfd_rev = cfd_revenue_by_year.get(yr, Decimal("0.00"))
+        yr_cfd_cost = cfd_costs_by_year.get(yr, Decimal("0.00"))
+        yr_cfd_cnt = cfd_count_by_year.get(yr, 0)
+
+        # Expire losses older than 5 tax years.
+        loss_buckets = [
+            (orig_yr, rem)
+            for orig_yr, rem in loss_buckets
+            if (yr - orig_yr) <= LOSS_CARRYFORWARD_YEARS and rem > 0
+        ]
+
+        pre_rev = _q2(
+            sum((Decimal(str(m.revenue_pln)) for m in yr_matches), Decimal("0.00")) + yr_cfd_rev
+        )
+        pre_cost = _q2(
+            sum((Decimal(str(m.deductible_cost_pln)) for m in yr_matches), Decimal("0.00"))
+            + yr_comm
+            + yr_cfd_cost
+        )
+        pre_net = _q2(pre_rev - pre_cost)
+
+        prior_ded = Decimal("0.00")
+        if pre_net > 0 and loss_buckets:
+            rem_income = pre_net
+            updated_buckets: list[tuple[int, Decimal]] = []
+            for orig_yr, rem_loss in loss_buckets:
+                if rem_income > 0 and rem_loss > 0:
+                    avail = min(rem_loss, LOSS_ONETIME_CAP_PLN, rem_income)
+                    rem_loss = _q2(rem_loss - avail)
+                    prior_ded = _q2(prior_ded + avail)
+                    rem_income = _q2(rem_income - avail)
+                if rem_loss > 0:
+                    updated_buckets.append((orig_yr, rem_loss))
+            loss_buckets = updated_buckets
+        elif pre_net < 0:
+            loss_buckets.append((yr, abs(pre_net)))
+
         is_ytd = (
             yr == max_yr
             and ref_end_date < date(yr, 12, 31)
             and (last_date is not None or yr >= current_cal_year)
         )
-        by_year[yr] = _build_summary(yr, is_ytd, yr_matches, yr_comm, yr_divs)
+        by_year[yr] = _build_summary(
+            yr,
+            is_ytd,
+            yr_matches,
+            yr_comm,
+            yr_divs,
+            cfd_count=yr_cfd_cnt,
+            cfd_revenue_pln=yr_cfd_rev,
+            cfd_costs_pln=yr_cfd_cost,
+            prior_loss_deducted_pln=prior_ded,
+        )
 
-    total_standalone_comm = sum(standalone_comm_by_year.values(), Decimal("0.00"))
-    all_years_summary = _build_summary(
-        0, False, fifo_matches, total_standalone_comm, dividend_entries
+    # All-years aggregate preserves exact per-year statutory taxes (losses never carry backward).
+    year_list = [by_year[yr] for yr in chronological_years]
+    agg_rev = _q2(sum((Decimal(str(s.section_c_revenue_pln)) for s in year_list), Decimal("0.00")))
+    agg_cost = _q2(sum((Decimal(str(s.section_c_costs_pln)) for s in year_list), Decimal("0.00")))
+    agg_comm = _q2(
+        sum((Decimal(str(s.section_c_commissions_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_net = _q2(agg_rev - agg_cost)
+    agg_sec_tax = _q2(sum((Decimal(str(s.section_c_tax_pln)) for s in year_list), Decimal("0.00")))
+    agg_sec_tax_rnd = sum(s.section_c_tax_rounded_pln for s in year_list)
+    agg_div_gross = _q2(
+        sum((Decimal(str(s.dividends_gross_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_div_19 = _q2(
+        sum((Decimal(str(s.dividends_polish_tax_19_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_div_19_rnd = sum(s.dividends_polish_tax_19_rounded_pln for s in year_list)
+    agg_div_wht_paid = _q2(
+        sum((Decimal(str(s.dividends_wht_paid_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_div_wht_cred = _q2(
+        sum((Decimal(str(s.dividends_wht_credit_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_div_wht_cred_rnd = sum(s.dividends_wht_credit_rounded_pln for s in year_list)
+    agg_div_due = _q2(
+        sum((Decimal(str(s.dividends_tax_due_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_div_due_rnd = sum(s.dividends_tax_due_rounded_pln for s in year_list)
+    agg_prior_loss = _q2(
+        sum((Decimal(str(s.prior_loss_deducted_pln)) for s in year_list), Decimal("0.00"))
+    )
+    agg_cfd_rev = _q2(sum((Decimal(str(s.cfd_revenue_pln)) for s in year_list), Decimal("0.00")))
+    agg_cfd_cost = _q2(sum((Decimal(str(s.cfd_costs_pln)) for s in year_list), Decimal("0.00")))
+
+    all_years_summary = Pit38YearSummary(
+        year=0,
+        is_ytd=False,
+        sold_lots_count=len(fifo_matches),
+        section_c_revenue_pln=float(agg_rev),
+        section_c_costs_pln=float(agg_cost),
+        section_c_commissions_pln=float(agg_comm),
+        section_c_income_pln=float(agg_net if agg_net > 0 else Decimal("0.00")),
+        section_c_loss_pln=float(abs(agg_net) if agg_net < 0 else Decimal("0.00")),
+        section_c_net_pln=float(agg_net),
+        section_c_tax_base_rounded_pln=sum(s.section_c_tax_base_rounded_pln for s in year_list),
+        section_c_tax_pln=float(agg_sec_tax),
+        section_c_tax_rounded_pln=agg_sec_tax_rnd,
+        dividends_count=len(dividend_entries),
+        dividends_gross_pln=float(agg_div_gross),
+        dividends_polish_tax_19_pln=float(agg_div_19),
+        dividends_wht_paid_pln=float(agg_div_wht_paid),
+        dividends_wht_credit_pln=float(agg_div_wht_cred),
+        dividends_tax_due_pln=float(agg_div_due),
+        dividends_tax_due_rounded_pln=agg_div_due_rnd,
+        total_tax_due_pln=float(_q2(agg_sec_tax + agg_div_due)),
+        total_tax_due_rounded_pln=agg_sec_tax_rnd + agg_div_due_rnd,
+        prior_loss_deducted_pln=float(agg_prior_loss),
+        cfd_count=sum(s.cfd_count for s in year_list),
+        cfd_revenue_pln=float(agg_cfd_rev),
+        cfd_costs_pln=float(agg_cfd_cost),
+        dividends_polish_tax_19_rounded_pln=agg_div_19_rnd,
+        dividends_wht_credit_rounded_pln=agg_div_wht_cred_rnd,
     )
     remaining_open_lots = sum(len(v) for v in open_lots.values())
 
@@ -762,6 +1098,8 @@ def compute_pit38_report(
         fifo_matches=fifo_matches,
         dividends=dividend_entries,
         open_lots_count=remaining_open_lots,
+        excluded_tax_exempt_accounts=excluded_tax_exempt_accounts,
+        excluded_polish_dividends_count=excluded_polish_dividends_count,
     )
 
 

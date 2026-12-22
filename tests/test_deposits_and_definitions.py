@@ -281,21 +281,29 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
             "() => [...document.querySelectorAll('.js-plotly-plot')].length === 5"
         )
 
-        # Launch Hub Mode: exactly 7 interactive Bento tiles (merged Company Analysis), zero panels visible initially
-        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
-        assert page.locator(".nav-cloud").count() == 7
+        # Editorial Finance persistent sidebar: 8 destinations, Overview active immediately on launch
+        assert "hub-mode" not in (page.locator("body").get_attribute("class") or "")
+        assert page.locator("#ed-sidebar").is_visible()
+        assert page.locator(".ed-sidebar .nav-cloud.sb-item").count() == 8
         assert page.locator('[data-target="costs"]').count() == 0
         assert page.locator('[data-target="analysis"]').count() == 1
-        assert page.locator(".tab-panel.active").count() == 0
-
-        # Click Overview tile -> morphs out of Hub into minimized dock + shows merged FX & income stat card
-        page.locator('.nav-cloud[data-target="overview"]').click()
-        page.wait_for_timeout(480)
-        assert "hub-mode" not in (page.locator("body").get_attribute("class") or "")
-        assert page.locator("#btn-hub-home").is_visible()
+        assert page.locator('[data-target="transactions"]').count() == 1
         assert page.locator("#overview").is_visible()
         assert page.locator("#kpi-fx-income").is_visible()
         assert "FX & income" in page.locator("#kpi-fx-income").inner_text()
+        assert page.locator(".ed-alloc-card .ed-donut-svg").first.is_visible()
+        assert page.locator(".ed-recent-card table.ed-ledger-table").is_visible()
+
+        # Verify sidebar collapse/expand toggle works smoothly
+        sb_wide = page.locator("#ed-sidebar").bounding_box()
+        page.locator("#sidebar-collapse-btn").click()
+        page.wait_for_timeout(260)
+        assert "sidebar-collapsed" in (page.locator("body").get_attribute("class") or "")
+        sb_mini = page.locator("#ed-sidebar").bounding_box()
+        assert sb_wide is not None and sb_mini is not None and sb_mini["width"] < sb_wide["width"]
+        page.locator("#sidebar-collapse-btn").click()
+        page.wait_for_timeout(260)
+        assert "sidebar-collapsed" not in (page.locator("body").get_attribute("class") or "")
 
         # 0. Click-to-activate chart wheel zoom: off by default, on after click, off on Escape
         assert page.evaluate(
@@ -326,7 +334,7 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert page.locator("#metric-popover-formula").count() == 0
         assert "Sharpe Ratio" in popover.inner_text()
         assert "Learn more" in popover.inner_text()
-        assert "1.25" not in popover.inner_text()
+        assert "0.94" not in popover.inner_text()
         dashboard_sharpe = (
             sharpe_btn.locator("xpath=ancestor::div[contains(@class, 'stat ')][1]")
             .locator(".stat-value")
@@ -338,7 +346,11 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         guide = page.locator("#indicator-guide")
         assert guide.is_visible()
         page.wait_for_function("() => document.querySelector('#guide-formula svg path')")
-        assert "1.25" in guide.inner_text()
+        assert "0.94" in guide.inner_text()
+        assert "3.75%" in guide.inner_text()
+        assert page.locator("#guide-visual svg").is_visible()
+        assert "r_f" not in guide.inner_text()
+        assert "σ_p" not in guide.inner_text()
         assert "1.0 – 2.0" in guide.inner_text()
         assert dashboard_sharpe in page.locator("#guide-value").inner_text()
         assert dashboard_sharpe in page.locator("#guide-steps .is-result").inner_text()
@@ -522,7 +534,8 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
 
         cards_2026 = page.locator("#pit38-cards-wrap").inner_text()
         assert "2026 YTD estimate" in cards_2026
-        assert "1,561.30 PLN" in cards_2026
+        assert "1,121 PLN" in cards_2026
+        assert "prior loss" in cards_2026
         assert "19% tax due" in cards_2026
         assert "Dividend tax due" in cards_2026
         assert "Revenue (Przychód)" not in cards_2026
@@ -533,20 +546,14 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         page.wait_for_timeout(200)
         cards_2024 = page.locator("#pit38-cards-wrap").inner_text()
         assert page.locator("#pit38-cards-wrap .stat").count() == 3
-        assert "35.82 PLN" in cards_2024
+        assert "36 PLN" in cards_2024
 
-        # 4. Compact circular nav hover preview + slim Holdings (amounts/% + Radar, no HHI)
+        # 4. Editorial Positions Ledger + Allocation + Radar (no HHI) + Transactions Ledger
         holdings_tab = page.locator('.nav-cloud[data-target="holdings"]')
-        holdings_tab.hover()
-        nav_preview = page.locator("#nav-hover-preview")
-        assert nav_preview.is_visible()
-        assert "open" in nav_preview.inner_text()
-        assert nav_preview.locator("ul").count() == 0
-        circle_style = nav_preview.evaluate("el => getComputedStyle(el).borderRadius")
-        assert circle_style == "50%"
         holdings_tab.click()
-        assert nav_preview.is_hidden()
+        page.wait_for_timeout(240)
         assert page.locator("#holdings").is_visible()
+        assert page.locator("#ed-positions-table tbody tr").count() >= 1
         assert page.locator("#chart-holdings").count() == 0
         assert page.locator("#chart-currency").count() == 0
         assert page.locator("#chart-sector").count() == 0
@@ -563,17 +570,13 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         assert page.locator("#live-company-pnl").count() == 0
         assert page.locator("#holdings-pnl-panel #chart-pnl").is_visible()
 
-        # Return-to-Hub via browser Back button (mouse XButton1 / Alt+Left) returns straight to 8-tile Hub
-        page.go_back()
-        page.wait_for_timeout(320)
-        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
-        assert page.locator(".tab-panel.active").count() == 0
-        # Full-viewport minimalist Hub: zero .tile-sub clutter, fills screen width
-        assert page.locator(".nav-cloud .tile-sub").count() == 0
-        hub_box = page.locator(".nav-clouds").bounding_box()
-        assert hub_box is not None and hub_box["width"] >= 1300
+        # Verify dedicated Transactions Financial Ledger
+        page.locator('.nav-cloud[data-target="transactions"]').click()
+        page.wait_for_timeout(220)
+        assert page.locator("#transactions").is_visible()
+        assert page.locator("#ed-transactions-table tbody tr").count() >= 1
 
-        # Dark Mode toggle updates root data-theme and re-themes Plotly font colors cleanly
+        # Dark Mode toggle updates root data-theme and re-themes Plotly font colors cleanly to Editorial Charcoal
         assert page.locator("html").get_attribute("data-theme") == "light"
         page.locator("#theme-toggle-btn").click()
         page.wait_for_timeout(200)
@@ -581,15 +584,10 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         page.locator('.nav-cloud[data-target="overview"]').click()
         page.wait_for_timeout(300)
         dark_font = page.evaluate("() => document.getElementById('chart-nav').layout.font.color")
-        assert dark_font == "#e2e8f0"
-        # Toggle back to light and return via Hub button for AI check
+        assert dark_font == "#F4EDE1"
         page.locator("#theme-toggle-btn").click()
         page.wait_for_timeout(150)
         assert page.locator("html").get_attribute("data-theme") == "light"
-        page.locator("#btn-hub-home").click()
-        page.wait_for_timeout(350)
-        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
-        assert page.locator(".tab-panel.active").count() == 0
 
         # 5. Portfolio AI Insights tab: streamlined advisor chat studio (ONLY Model selector, single global language)
         ai_tab = page.locator('.nav-cloud[data-target="ai"]')
@@ -665,10 +663,9 @@ def test_polish_dark_mode_report_end_to_end(tmp_path: Path):
             "() => [...document.querySelectorAll('.js-plotly-plot')].length === 5"
         )
         assert page.locator("html").get_attribute("data-theme") == "dark"
-        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
-        # Full-screen 1920x1080 Hub fills width & height
-        hub_box = page.locator(".nav-clouds").bounding_box()
-        assert hub_box is not None and hub_box["width"] >= 1800 and hub_box["height"] >= 750
+        assert page.locator("#ed-sidebar").is_visible()
+        assert page.locator("#overview").is_visible()
+        assert "Przegląd portfela" in page.locator("#ed-page-title").inner_text()
 
         # Open Company Analysis ('Analiza spółek') -> 2 split tiles (Soft Analysis | Intrinsic Value DCF)
         page.locator('.nav-cloud[data-target="analysis"]').click()
@@ -691,9 +688,9 @@ def test_polish_dark_mode_report_end_to_end(tmp_path: Path):
         assert page.locator("#ai-chat-panel .ai-ctrl-frame").count() == 1
         assert "Podsumowanie portfela" in page.locator("#ai-starter-prompts").inner_text()
 
-        # Browser Back from AI (after switching dock tabs) returns directly to 8-tile Hub
+        # Browser Back from AI returns cleanly to previous section (analysis)
         page.go_back()
         page.wait_for_timeout(300)
-        assert "hub-mode" in (page.locator("body").get_attribute("class") or "")
+        assert page.locator("#analysis").is_visible()
         assert not errors, f"Polish Dark Mode page errors: {errors}"
         browser.close()

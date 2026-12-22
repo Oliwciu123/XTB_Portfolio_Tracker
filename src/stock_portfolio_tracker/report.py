@@ -62,6 +62,17 @@ from stock_portfolio_tracker.company_analysis_ui import (
 from stock_portfolio_tracker.dcf import build_initial_dcf_catalog, fetch_dcf_fundamentals
 from stock_portfolio_tracker.dcf_ui import DCF_CSS, DCF_SCRIPT, render_dcf_section_html
 from stock_portfolio_tracker.definitions import METRIC_DEFINITIONS, definitions_json_map
+from stock_portfolio_tracker.editorial_theme import (
+    EDITORIAL_CSS,
+    EDITORIAL_PALETTE,
+    EDITORIAL_SCRIPT,
+    build_nav_sparkline_svg,
+    build_overview_alloc_and_activity_html,
+    build_overview_summary_strip_html,
+    build_positions_ledger_html,
+    build_section_meta_json,
+    build_transactions_section_html,
+)
 from stock_portfolio_tracker.enrichment import build_demo_radar, fetch_earnings_revisions_radar
 from stock_portfolio_tracker.flows import (
     analyze_conversion_losses,
@@ -99,7 +110,7 @@ from stock_portfolio_tracker.returns import (
     compute_return_measures,
     twr_daily_returns,
 )
-from stock_portfolio_tracker.risk import RiskStats, compute_risk_stats
+from stock_portfolio_tracker.risk import RiskStats, compute_risk_stats, resolve_risk_free_rate
 from stock_portfolio_tracker.sectors import enrich_positions_with_sectors, sector_allocation
 from stock_portfolio_tracker.tax import Pit38Report, compute_pit38_report, compute_trade_stats
 
@@ -279,6 +290,11 @@ def collect_report_data(
     benchmark_specs = (
         {key: key for key in index_levels} if market_data is not None else BENCHMARK_TICKERS
     )
+    rf_annual, rf_source = resolve_risk_free_rate(
+        currency,
+        use_live=(market_data is None and refresh_latest),
+        use_cache=use_cache,
+    )
     risk = compute_risk_stats(
         twr_returns,
         benchmarks={
@@ -290,6 +306,8 @@ def collect_report_data(
             )
             for key, ticker in benchmark_specs.items()
         },
+        risk_free_annual=rf_annual,
+        risk_free_source=rf_source,
     )
 
     benchmarks = (
@@ -598,6 +616,7 @@ def _stat_card(
     metric_key: str | None = None,
     card_id: str = "",
     extra_cls: str = "",
+    extra_html: str = "",
 ) -> str:
     size = " stat-big" if big else ""
     cls_tail = f" {extra_cls}" if extra_cls else ""
@@ -620,6 +639,7 @@ def _stat_card(
         f"{label_html}"
         f"<div class='stat-value'>{html_lib.escape(value)}</div>"
         f"{sub_html}"
+        f"{extra_html}"
         f"</div>"
     )
 
@@ -658,6 +678,7 @@ def _kpi_section(data: ReportData, lang: str = "en") -> str:
     lang = normalize_language(lang)
     measures = data.measures
     currency = measures.currency
+    nav_spark = build_nav_sparkline_svg(data)
     hero_cards = [
         _stat_card(
             tr(lang, "kpi_nav"),
@@ -666,6 +687,7 @@ def _kpi_section(data: ReportData, lang: str = "en") -> str:
             big=True,
             metric_key="nav",
             extra_cls="kpi-hero kpi-nav",
+            extra_html=nav_spark,
         ),
         _stat_card(
             tr(lang, "kpi_pnl"),
@@ -750,10 +772,11 @@ def _risk_cards_html(
         metric_key="max_drawdown",
         extra_cls="risk-key",
     )
+    rf_sub = f"rf {risk.risk_free_annual * 100:.2f}%" if risk.risk_free_annual else ""
     sharpe_card = _stat_card(
         tr(lang, "risk_sharpe"),
         _fmt_num(risk.sharpe),
-        "",
+        rf_sub,
         metric_key="sharpe",
         extra_cls="risk-key",
     )
@@ -777,7 +800,7 @@ def _risk_cards_html(
         _stat_card(
             tr(lang, "risk_sortino"),
             _fmt_num(risk.sortino),
-            "",
+            rf_sub,
             metric_key="sortino",
         ),
         _stat_card(
@@ -1175,15 +1198,19 @@ def _pit38_cards_for_summary(
     div_due_rnd = int(summary_dict.get("dividends_tax_due_rounded_pln", 0) or 0)
     tot_tax = float(summary_dict.get("total_tax_due_pln", 0.0) or 0.0)
     tot_tax_rnd = int(summary_dict.get("total_tax_due_rounded_pln", 0) or 0)
-    rnd_lbl = tr(lang, "pit_rounded")
+    prior_loss = float(summary_dict.get("prior_loss_deducted_pln", 0.0) or 0.0)
+    exact_lbl = tr(lang, "pit_exact")
+    eq_sub = f"{tr(lang, 'pit_eq_sub')} · {exact_lbl}: {_fmt_num(sec_c_tax)} PLN"
+    if prior_loss > 0:
+        eq_sub += f" · {tr(lang, 'pit_prior_loss')}: −{_fmt_num(prior_loss)} PLN"
 
     hero_block = (
         "<div class='pit38-hero-grid'>"
         + _stat_card(
             f"{tr(lang, 'pit_total')} ({scope_label})",
-            f"{_fmt_num(tot_tax)} PLN",
-            f"{rnd_lbl}: {tot_tax_rnd:,} PLN",
-            "neg" if tot_tax > 0 else "pos",
+            f"{tot_tax_rnd:,} PLN",
+            f"{exact_lbl}: {_fmt_num(tot_tax)} PLN",
+            "neg" if tot_tax_rnd > 0 else "pos",
             big=True,
             metric_key="pit38_total_tax",
             extra_cls="pit38-total-card",
@@ -1202,17 +1229,17 @@ def _pit38_cards_for_summary(
         "<div class='pit38-split-grid'>"
         + _stat_card(
             tr(lang, "pit_19"),
-            f"{_fmt_num(sec_c_tax)} PLN",
-            f"{tr(lang, 'pit_eq_sub')} · {rnd_lbl}: {sec_c_tax_rnd:,} PLN",
-            "neg" if sec_c_tax > 0 else "pos",
+            f"{sec_c_tax_rnd:,} PLN",
+            eq_sub,
+            "neg" if sec_c_tax_rnd > 0 else "pos",
             big=True,
             extra_cls="pit38-split-card pit38-split-left",
         )
         + _stat_card(
             tr(lang, "pit_div"),
-            f"{_fmt_num(div_due)} PLN",
-            f"{tr(lang, 'pit_div_sub')} · {rnd_lbl}: {div_due_rnd:,} PLN",
-            "neg" if div_due > 0 else "pos",
+            f"{div_due_rnd:,} PLN",
+            f"{tr(lang, 'pit_div_sub')} · {exact_lbl}: {_fmt_num(div_due)} PLN",
+            "neg" if div_due_rnd > 0 else "pos",
             big=True,
             extra_cls="pit38-split-card pit38-split-right",
         )
@@ -1268,18 +1295,7 @@ def _pit38_section_html(data: ReportData, lang: str = "en") -> str:
     )
 
 
-_ALLOC_PALETTE = (
-    "#4f46e5",
-    "#059669",
-    "#0284c7",
-    "#d97706",
-    "#7c3aed",
-    "#db2777",
-    "#0d9488",
-    "#ea580c",
-    "#2563eb",
-    "#16a34a",
-)
+_ALLOC_PALETTE = EDITORIAL_PALETTE
 
 
 def _holdings_structure_html(struct: dict[str, object], lang: str = "en") -> str:
@@ -1516,7 +1532,8 @@ def _metric_popover_html(generated: str, data_notice: str, lang: str = "en") -> 
         "<p id='guide-summary' class='guide-summary'></p>"
         f"<div class='guide-current'><span>{t('metric_this_portfolio')}</span><strong id='guide-value'></strong></div>"
         f"<section><h3>{t('guide_measures')}</h3><p id='guide-explanation'></p></section>"
-        f"<section><h3>{t('guide_formula')}</h3><div id='guide-formula' class='guide-formula'></div></section>"
+        f"<section><h3>{t('guide_formula')}</h3><div id='guide-formula' class='guide-formula'></div>"
+        "<div id='guide-visual' class='guide-visual' hidden></div></section>"
         f"<section><h3>{t('guide_calc')}</h3><ol id='guide-steps' class='guide-steps'></ol></section>"
         f"<section><h3>{t('guide_example')}</h3><p id='guide-example'></p></section>"
         f"<section><h3>{t('guide_ranges')}</h3><p id='guide-range-note' class='guide-range-note'></p>"
@@ -3947,6 +3964,55 @@ td.live-updated { animation: cellFlash 1.1s ease-out; }
   overflow: visible !important;
   max-width: none;
 }
+.guide-visual {
+  margin-top: 12px;
+  padding: 12px 14px 8px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  --gv-card: #ffffff;
+  --gv-ink: #0f172a;
+  --gv-muted: #64748b;
+  --gv-grid: #cbd5e1;
+  --gv-muted-bar: #94a3b8;
+  --gv-muted-stroke: #64748b;
+  --gv-accent: #4f46e5;
+  --gv-pos: #10b981;
+  --gv-neg: #ef4444;
+  --gv-warn: #d97706;
+}
+.guide-visual .gv-svg {
+  display: block;
+  width: 100%;
+  max-width: 620px;
+  height: auto;
+  margin: 0 auto;
+  font-family: var(--font-sans);
+}
+.guide-visual .gv-lbl { fill: var(--gv-ink); font-size: 11.5px; font-weight: 600; }
+.guide-visual .gv-val { fill: var(--gv-ink); font-size: 12px; font-weight: 750; }
+.guide-visual .gv-tick { fill: var(--gv-muted); font-size: 10.5px; font-weight: 500; }
+.guide-visual .gv-onbar { fill: #ffffff; font-size: 11px; font-weight: 750; }
+.guide-visual .gv-tag-pos { fill: var(--gv-pos); font-size: 11px; font-weight: 700; }
+.guide-visual .gv-tag-neg { fill: var(--gv-neg); font-size: 11px; font-weight: 700; }
+.guide-visual .gv-tag-warn { fill: var(--gv-warn); font-size: 11px; font-weight: 700; }
+.guide-article mjx-container:not([display="true"]),
+.ai-chat-msg mjx-container:not([display="true"]) {
+  display: inline-block;
+  vertical-align: -0.1em;
+  color: inherit !important;
+}
+.guide-article mjx-container svg,
+.ai-chat-msg mjx-container svg {
+  color: inherit !important;
+  overflow: visible !important;
+}
+.ai-chat-msg mjx-container[display="true"] {
+  display: block;
+  overflow-x: auto;
+  padding: 6px 0;
+  text-align: center;
+}
 .guide-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .guide-step {
   display: grid;
@@ -4210,9 +4276,72 @@ tr.clickable-row.is-selected { background: #eef2ff !important; }
   border-color: var(--border-strong);
   transform: translateY(-1px);
 }
+.win-chrome-bar[hidden] { display: none !important; }
+.win-chrome-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 34px;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 14px;
+  background: rgba(244, 247, 252, 0.94);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  user-select: none;
+}
+body.is-desktop-frameless { padding-top: 34px; }
+.win-chrome-drag {
+  flex: 1 1 auto;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.4px;
+  font-weight: 700;
+  color: #64748b;
+  cursor: default;
+}
+.win-chrome-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4f46e5, #06b6d4);
+}
+.win-chrome-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.win-ctrl-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  width: 30px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.win-ctrl-btn:hover { background: rgba(15, 23, 42, 0.08); color: #0f172a; }
+.win-ctrl-btn.is-close:hover { background: #e11d48; color: #ffffff; }
 """
 
 _DARK_CSS = """
+html[data-theme="dark"] .win-chrome-bar {
+  background: rgba(11, 17, 32, 0.95);
+  border-bottom-color: rgba(148, 163, 184, 0.12);
+}
+html[data-theme="dark"] .win-chrome-drag { color: #94a3b8; }
+html[data-theme="dark"] .win-ctrl-btn { color: #94a3b8; }
+html[data-theme="dark"] .win-ctrl-btn:hover { background: rgba(148, 163, 184, 0.16); color: #f8fafc; }
+html[data-theme="dark"] .win-ctrl-btn.is-close:hover { background: #e11d48; color: #ffffff; }
 html[data-theme="dark"] {
   --bg: #0b1120;
   --surface: #111827;
@@ -4403,8 +4532,26 @@ html[data-theme="dark"] .guide-back,
 html[data-theme="dark"] .guide-nav-btn,
 html[data-theme="dark"] .guide-jump-label select { background: #1e293b; color: #f1f5f9; border-color: rgba(148, 163, 184, 0.24); }
 html[data-theme="dark"] .guide-formula { background: #111827; border-color: rgba(129, 140, 248, 0.3); }
+html[data-theme="dark"] .guide-visual {
+  background: #0f172a;
+  border-color: rgba(148, 163, 184, 0.18);
+  --gv-card: #0f172a;
+  --gv-ink: #f1f5f9;
+  --gv-muted: #94a3b8;
+  --gv-grid: rgba(148, 163, 184, 0.28);
+  --gv-muted-bar: #475569;
+  --gv-muted-stroke: #94a3b8;
+  --gv-accent: #818cf8;
+  --gv-pos: #34d399;
+  --gv-neg: #fb7185;
+  --gv-warn: #fbbf24;
+}
 html[data-theme="dark"] .guide-formula mjx-container,
 html[data-theme="dark"] .guide-formula svg { color: #f1f5f9 !important; }
+html[data-theme="dark"] .guide-step span mjx-container,
+html[data-theme="dark"] .guide-step span svg { color: #cbd5e1 !important; }
+html[data-theme="dark"] .guide-article section p mjx-container,
+html[data-theme="dark"] .guide-article section p svg { color: #e2e8f0 !important; }
 html[data-theme="dark"] .guide-step,
 html[data-theme="dark"] .metric-range-item { background: #162033; border-color: rgba(148, 163, 184, 0.16); }
 html[data-theme="dark"] .guide-step.is-result,
@@ -4598,6 +4745,60 @@ html[data-theme="dark"] .dcf-sc-arg strong { color: #f8fafc; }
 html[data-theme="dark"] .dcf-sens-box { background: #0f172a; border-color: rgba(148, 163, 184, 0.18); }
 html[data-theme="dark"] .dcf-sens-title { color: #94a3b8; }
 html[data-theme="dark"] .dcf-sens-cell.is-center { box-shadow: inset 0 0 0 2px #818cf8; }
+html[data-theme="dark"] .dcf-ai-stage-bar { background: linear-gradient(145deg, rgba(16, 185, 129, 0.1) 0%, #131c2e 100%); border-color: rgba(52, 211, 153, 0.34); }
+html[data-theme="dark"] .dcf-ai-stage-bar.is-disagreed { background: linear-gradient(145deg, rgba(245, 158, 11, 0.14) 0%, #131c2e 100%); border-color: rgba(251, 191, 36, 0.42); }
+html[data-theme="dark"] .dcf-ai-stage-k,
+html[data-theme="dark"] .dcf-ai-stage-vs { color: #94a3b8; }
+html[data-theme="dark"] .dcf-ai-stage-consensus.is-agreed { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.36); }
+html[data-theme="dark"] .dcf-ai-stage-consensus.is-disagreed { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border-color: rgba(251, 191, 36, 0.4); }
+html[data-theme="dark"] .dcf-empty-state { background: linear-gradient(160deg, #131c2e 0%, #0f172a 60%, rgba(6, 182, 212, 0.08) 100%); border-color: rgba(129, 140, 248, 0.34); }
+html[data-theme="dark"] .dcf-empty-state.is-qual { background: linear-gradient(160deg, rgba(236, 72, 153, 0.09) 0%, #0f172a 60%, rgba(139, 92, 246, 0.09) 100%); border-color: rgba(244, 114, 182, 0.34); }
+html[data-theme="dark"] .dcf-empty-state h3 { color: #f8fafc; }
+html[data-theme="dark"] .dcf-empty-state p { color: #94a3b8; }
+html[data-theme="dark"] .dcf-empty-manual-btn { background: #162033; border-color: rgba(148, 163, 184, 0.26); color: #cbd5e1; }
+html[data-theme="dark"] .dcf-empty-manual-btn:hover { border-color: #818cf8; color: #ffffff; }
+html[data-theme="dark"] .dcf-eq-stage { background: linear-gradient(160deg, #131c2e 0%, #0f172a 60%, rgba(16, 185, 129, 0.08) 100%); border-color: rgba(148, 163, 184, 0.2); }
+html[data-theme="dark"] .dcf-eq-numerator { background: #162033; border-color: rgba(129, 140, 248, 0.34); }
+html[data-theme="dark"] .dcf-eq-num-sub { border-top-color: rgba(148, 163, 184, 0.16); color: #94a3b8; }
+html[data-theme="dark"] .dcf-eq-num-sub strong { color: #f8fafc; }
+html[data-theme="dark"] .dcf-eq-term { background: #0f172a; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .dcf-eq-term.is-shares { background: #162033; border-color: rgba(129, 140, 248, 0.32); }
+html[data-theme="dark"] .dcf-eq-k { color: #94a3b8; }
+html[data-theme="dark"] .dcf-eq-v { color: #f8fafc; }
+html[data-theme="dark"] .dcf-eq-op { color: #818cf8; }
+html[data-theme="dark"] .dcf-eq-op.is-big { color: #34d399; }
+html[data-theme="dark"] .dcf-eq-result { background: linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(14, 165, 233, 0.18) 58%, rgba(99, 102, 241, 0.2) 100%); border-color: #34d399; box-shadow: 0 14px 30px -14px rgba(16, 185, 129, 0.45); }
+html[data-theme="dark"] .dcf-eq-result.is-neg { background: linear-gradient(135deg, rgba(244, 63, 94, 0.22) 0%, rgba(225, 29, 72, 0.14) 60%, rgba(99, 102, 241, 0.16) 100%); border-color: #fb7185; box-shadow: 0 14px 30px -14px rgba(244, 63, 94, 0.4); }
+html[data-theme="dark"] .dcf-eq-res-lbl { color: #6ee7b7; }
+html[data-theme="dark"] .dcf-eq-result.is-neg .dcf-eq-res-lbl { color: #fda4af; }
+html[data-theme="dark"] .dcf-eq-res-val { color: #ecfdf5; }
+html[data-theme="dark"] .dcf-eq-result.is-neg .dcf-eq-res-val { color: #ffe4e6; }
+html[data-theme="dark"] .dcf-eq-res-up { background: rgba(16, 185, 129, 0.24); color: #a7f3d0; }
+html[data-theme="dark"] .dcf-eq-result.is-neg .dcf-eq-res-up { background: rgba(244, 63, 94, 0.24); color: #fecdd3; }
+html[data-theme="dark"] .dcf-model-lc-pill { background: rgba(99, 102, 241, 0.24); color: #c7d2fe; }
+html[data-theme="dark"] .dcf-model-lc-note { background: #0f172a; border-color: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+html[data-theme="dark"] .dcf-sc-prob { background: rgba(148, 163, 184, 0.16); color: #e2e8f0; }
+html[data-theme="dark"] .dcf-consensus-card { background: linear-gradient(155deg, rgba(79, 70, 229, 0.12) 0%, #162033 55%, rgba(16, 185, 129, 0.1) 100%); border-color: rgba(129, 140, 248, 0.34); }
+html[data-theme="dark"] .dcf-cons-title,
+html[data-theme="dark"] .dcf-cons-exp-val,
+html[data-theme="dark"] .dcf-cons-sc-prob,
+html[data-theme="dark"] .dcf-cons-sc-iv,
+html[data-theme="dark"] .dcf-cons-reason-head { color: #f8fafc; }
+html[data-theme="dark"] .dcf-cons-expected,
+html[data-theme="dark"] .dcf-cons-sc-card,
+html[data-theme="dark"] .dcf-cons-reason-box { background: #0f172a; border-color: rgba(148, 163, 184, 0.18); }
+html[data-theme="dark"] .dcf-cons-sc-card.is-top-prob { border-color: #818cf8; box-shadow: 0 8px 22px -12px rgba(99, 102, 241, 0.55); }
+html[data-theme="dark"] .dcf-cons-sc-card.is-top-prob.is-bull { border-color: #34d399; }
+html[data-theme="dark"] .dcf-cons-sc-card.is-top-prob.is-bear { border-color: #fb7185; }
+html[data-theme="dark"] .dcf-cons-exp-lbl,
+html[data-theme="dark"] .dcf-cons-sc-split { color: #94a3b8; }
+html[data-theme="dark"] .dcf-cons-reason-txt { color: #cbd5e1; }
+html[data-theme="dark"] .dcf-cons-prob-track { background: #1e293b; }
+html[data-theme="dark"] .dcf-cons-verdict-badge.is-neutral { background: rgba(99, 102, 241, 0.22); color: #c7d2fe; border-color: rgba(129, 140, 248, 0.4); }
+html[data-theme="dark"] .dcf-cons-verdict-badge.is-bull { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.4); }
+html[data-theme="dark"] .dcf-cons-verdict-badge.is-bear { background: rgba(244, 63, 94, 0.2); color: #fda4af; border-color: rgba(251, 113, 133, 0.4); }
+html[data-theme="dark"] #dcf-cashflow-table td.dcf-tax-climb { color: #38bdf8; }
+html[data-theme="dark"] #dcf-cashflow-table td.dcf-tax-shield { color: #34d399; }
 
 /* Dark Mode Soft Analysis */
 html[data-theme="dark"] .qual-score-card { background: linear-gradient(155deg, rgba(219, 39, 119, 0.15) 0%, #162033 65%, rgba(99, 102, 241, 0.15) 100%); border-color: rgba(244, 114, 182, 0.3); }
@@ -4754,6 +4955,9 @@ html[data-theme="dark"] .ca-mon-box-lbl { color: #94a3b8; }
 html[data-theme="dark"] .ca-mon-box-meta { color: #cbd5e1; }
 html[data-theme="dark"] .ca-mon-foot { border-top-color: rgba(148, 163, 184, 0.14); }
 html[data-theme="dark"] .ca-mon-btn.is-del { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(251, 113, 133, 0.34); }
+html[data-theme="dark"] .ca-mon-del-mini { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(251, 113, 133, 0.34); }
+html[data-theme="dark"] .ca-mon-del-mini:hover { background: rgba(244, 63, 94, 0.28); color: #ffe4e6; }
+html[data-theme="dark"] .ca-tile-metric.is-empty { color: #64748b; }
 
 /* Dark Mode Portfolio AI Insights Chat Studio */
 html[data-theme="dark"] .ai-ctrl-frame { background: #162033 !important; border-color: rgba(148, 163, 184, 0.24) !important; box-shadow: none; }
@@ -4869,8 +5073,9 @@ _LIVE_SCRIPT = """
   const DCF_DATA = __DCF_DATA_JSON__;
   const QUAL_DATA = __QUAL_DATA_JSON__;
   const NAV_PREVIEWS = __NAV_PREVIEWS_JSON__;
+  const SECTION_META = __SECTION_META_JSON__;
   const POLL_INTERVAL_MS = 5000;
-  const EXTRA_COLORS = ['#db2777', '#65a30d', '#f97316', '#4f46e5', '#0d9488', '#9333ea', '#0284c7', '#d97706'];
+  const EXTRA_COLORS = ['#1D2631', '#C6A470', '#D4874C', '#3A6B5C', '#7B6F5E', '#526477', '#9A7D56', '#B36A54'];
   let extraColorIdx = 0;
   let liveEnabled = !IS_DEMO;
   let busy = false;
@@ -5060,11 +5265,14 @@ _LIVE_SCRIPT = """
   function applyPlotlyTheme(isDark, scope) {
     if (!window.Plotly) return;
     const root = scope || document;
-    const fontColor = isDark ? '#e2e8f0' : '#1e293b';
-    const tickColor = isDark ? '#cbd5e1' : '#475569';
-    const axisLine = isDark ? 'rgba(148,163,184,0.24)' : 'rgba(15,23,42,0.14)';
-    const zeroLine = isDark ? 'rgba(148,163,184,0.34)' : 'rgba(15,23,42,0.22)';
-    const legendBg = isDark ? 'rgba(15,23,42,0.0)' : 'rgba(255,255,255,0.0)';
+    const fontColor = isDark ? '#F4EDE1' : '#1B1F24';
+    const tickColor = isDark ? '#B3A795' : '#6B6153';
+    const axisLine = isDark ? 'rgba(244,237,225,0.16)' : 'rgba(74,56,30,0.15)';
+    const zeroLine = isDark ? 'rgba(244,237,225,0.24)' : 'rgba(74,56,30,0.22)';
+    const gridColor = isDark ? 'rgba(244,237,225,0.08)' : 'rgba(74,56,30,0.07)';
+    const legendBg = 'rgba(0,0,0,0)';
+    const navLineColor = isDark ? '#DFC086' : '#1D2631';
+    const navFillColor = isDark ? 'rgba(212,178,122,0.20)' : 'rgba(198,162,108,0.26)';
     root.querySelectorAll('.js-plotly-plot').forEach(function(gd) {
       if (!gd || !gd.layout) return;
       try {
@@ -5081,8 +5289,28 @@ _LIVE_SCRIPT = """
           'yaxis.tickfont.color': tickColor,
           'yaxis.title.font.color': fontColor,
           'yaxis.linecolor': axisLine,
-          'yaxis.zerolinecolor': zeroLine
+          'yaxis.zerolinecolor': zeroLine,
+          'yaxis.gridcolor': gridColor
         });
+        if ((gd.id === 'chart-nav' || gd.id === 'chart-benchmark') && Array.isArray(gd.data)) {
+          gd.data.forEach(function(tr, idx) {
+            if (tr && (tr.meta === 'Portfolio NAV' || tr.meta === 'Your portfolio')) {
+              window.Plotly.restyle(gd, {
+                'line.color': navLineColor,
+                fillcolor: navFillColor
+              }, [idx]);
+            }
+          });
+        } else if (gd.id === 'chart-deposits' && Array.isArray(gd.data) && gd.data.length) {
+          const barTrace = gd.data[0];
+          if (barTrace && barTrace.type === 'bar' && barTrace.marker && Array.isArray(barTrace.marker.color)) {
+            const nextCols = barTrace.marker.color.map(function(c) {
+              if (c === '#1D2631' || c === '#DFC086') return isDark ? '#DFC086' : '#1D2631';
+              return c;
+            });
+            window.Plotly.restyle(gd, { 'marker.color': [nextCols] }, [0]);
+          }
+        }
       } catch (e) {}
     });
   }
@@ -5206,79 +5434,56 @@ _LIVE_SCRIPT = """
 
   const BASE_REPORT_URL = window.location.pathname + window.location.search;
 
+  function updateTopbarMeta(sectionId) {
+    const meta = (SECTION_META && SECTION_META[sectionId]) || (SECTION_META && SECTION_META.overview);
+    if (!meta) return;
+    const titleEl = document.getElementById('ed-page-title');
+    const subEl = document.getElementById('ed-page-subtitle');
+    if (titleEl && meta.title) titleEl.textContent = meta.title;
+    if (subEl && meta.sub) subEl.textContent = meta.sub;
+  }
+
   function returnToHub(fromPopstate) {
-    hideHoverCard();
-    deactivateActiveChart();
-    flipAnimateTiles(function() {
-      document.body.classList.remove('show-all-sections');
-      document.body.classList.add('hub-mode');
-      const showAllBtn = document.getElementById('btn-show-all');
-      if (showAllBtn) showAllBtn.classList.remove('active');
-      document.querySelectorAll('.tab-panel').forEach(function(panel) {
-        panel.classList.remove('active', 'is-zooming-in');
-      });
-      document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
-        cloud.classList.remove('active');
-        cloud.setAttribute('aria-selected', 'false');
-      });
-    });
-    if (!fromPopstate) {
-      try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
-    }
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    activateSection('overview', null, fromPopstate);
   }
 
   function activateSection(sectionId, sourceBtn, skipHistory) {
     hideHoverCard();
     deactivateActiveChart();
-    const wasHub = document.body.classList.contains('hub-mode');
-    const wasAlreadySame = !wasHub && document.getElementById(sectionId) && document.getElementById(sectionId).classList.contains('active');
+    const targetPanel = document.getElementById(sectionId);
+    if (!targetPanel) sectionId = 'overview';
+    const wasAlreadySame = Boolean(
+      document.getElementById(sectionId) && document.getElementById(sectionId).classList.contains('active')
+    );
     if (sectionId === 'analysis' && wasAlreadySame && window.__sptCompanyAnalysis && window.__sptCompanyAnalysis.setMode) {
       window.__sptCompanyAnalysis.setMode('none');
     }
-    const clickedBtn = sourceBtn || document.querySelector('.nav-cloud[data-target="' + sectionId + '"]');
-    let originX = 50;
-    if (clickedBtn) {
-      const r = clickedBtn.getBoundingClientRect();
-      const vw = window.innerWidth || 1440;
-      originX = Math.max(12, Math.min(88, ((r.left + r.width / 2) / vw) * 100));
-    }
 
-    const doSwitch = function() {
-      document.body.classList.remove('hub-mode', 'show-all-sections');
-      const showAllBtn = document.getElementById('btn-show-all');
-      if (showAllBtn) showAllBtn.classList.remove('active');
+    document.body.classList.remove('hub-mode', 'show-all-sections');
+    const showAllBtn = document.getElementById('btn-show-all');
+    if (showAllBtn) showAllBtn.classList.remove('active');
 
-      document.querySelectorAll('.tab-panel').forEach(function(panel) {
-        const isTarget = panel.id === sectionId;
-        panel.classList.toggle('active', isTarget);
-        panel.classList.remove('is-zooming-in');
-        if (isTarget) {
-          panel.style.setProperty('--zoom-ox', originX.toFixed(1) + '%');
-        }
-      });
-      document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
-        const active = cloud.getAttribute('data-target') === sectionId;
-        cloud.classList.toggle('active', active);
-        cloud.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-    };
-
-    if (wasHub) flipAnimateTiles(doSwitch);
-    else doSwitch();
+    document.querySelectorAll('.tab-panel').forEach(function(panel) {
+      const isTarget = panel.id === sectionId;
+      panel.classList.toggle('active', isTarget);
+      panel.classList.remove('is-zooming-in');
+    });
+    document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
+      const active = cloud.getAttribute('data-target') === sectionId;
+      cloud.classList.toggle('active', active);
+      cloud.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    updateTopbarMeta(sectionId);
 
     if (!skipHistory) {
       try {
-        if (wasHub) history.pushState({ view: 'section', section: sectionId }, '', '#' + sectionId);
-        else history.replaceState({ view: 'section', section: sectionId }, '', '#' + sectionId);
+        history.pushState({ view: 'section', section: sectionId }, '', '#' + sectionId);
       } catch (e) {}
     }
 
     requestAnimationFrame(function() {
       const activePanel = document.getElementById(sectionId);
       if (activePanel) {
-        void activePanel.offsetWidth;
-        activePanel.classList.add('is-zooming-in');
         preparePanelReveals(activePanel, false);
         resizeVisiblePlots(activePanel);
         if (currentThemeIsDark()) applyPlotlyTheme(true, activePanel);
@@ -5289,25 +5494,12 @@ _LIVE_SCRIPT = """
   function toggleShowAll() {
     hideHoverCard();
     deactivateActiveChart();
-    const wasHub = document.body.classList.contains('hub-mode');
-    const doToggle = function() {
-      document.body.classList.remove('hub-mode');
-      const showingAll = document.body.classList.toggle('show-all-sections');
-      const showAllBtn = document.getElementById('btn-show-all');
-      if (showAllBtn) showAllBtn.classList.toggle('active', showingAll);
-      if (!showingAll && !document.querySelector('.tab-panel.active')) {
-        document.body.classList.add('hub-mode');
-      }
-    };
-    if (wasHub) flipAnimateTiles(doToggle);
-    else doToggle();
-    if (document.body.classList.contains('show-all-sections')) {
-      try {
-        if (wasHub) history.pushState({ view: 'all' }, '', '#all');
-        else history.replaceState({ view: 'all' }, '', '#all');
-      } catch (e) {}
-    } else if (document.body.classList.contains('hub-mode')) {
-      try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
+    const showingAll = document.body.classList.toggle('show-all-sections');
+    const showAllBtn = document.getElementById('btn-show-all');
+    if (showAllBtn) showAllBtn.classList.toggle('active', showingAll);
+    if (!showingAll && !document.querySelector('.tab-panel.active')) {
+      activateSection('overview', null, true);
+      return;
     }
     requestAnimationFrame(function() {
       preparePanelReveals(document, true);
@@ -5424,11 +5616,19 @@ _LIVE_SCRIPT = """
       oldStats.forEach((oldCard, idx) => {
         const newCard = newStats[idx];
         if (oldCard.innerHTML !== newCard.innerHTML) {
+          const oldValEl = oldCard.querySelector('.stat-value');
+          const newValEl = newCard.querySelector('.stat-value');
+          const oldNum = oldValEl ? parseFloat((oldValEl.textContent || '').replace(/[^0-9.\\-]/g, '')) : NaN;
+          const newNum = newValEl ? parseFloat((newValEl.textContent || '').replace(/[^0-9.\\-]/g, '')) : NaN;
           oldCard.className = newCard.className;
           oldCard.innerHTML = newCard.innerHTML;
-          oldCard.classList.remove('live-updated');
-          void oldCard.offsetWidth;
-          oldCard.classList.add('live-updated');
+          const updatedValEl = oldCard.querySelector('.stat-value');
+          if (updatedValEl && !Number.isNaN(oldNum) && !Number.isNaN(newNum) && oldNum !== newNum) {
+            const flashCls = newNum > oldNum ? 'ed-flash-pos' : 'ed-flash-neg';
+            updatedValEl.classList.remove('ed-flash-pos', 'ed-flash-neg');
+            void updatedValEl.offsetWidth;
+            updatedValEl.classList.add(flashCls);
+          }
         }
       });
       oldCells.forEach((oldTd, idx) => {
@@ -6089,8 +6289,8 @@ _LIVE_SCRIPT = """
       });
     });
 
-    // 8-Tile Spatial Bento Hub & Dock Navigation + Mouse Back -> Hub
-    try { history.replaceState({ view: 'hub' }, '', BASE_REPORT_URL); } catch (e) {}
+    // Editorial Persistent Sidebar Navigation + History
+    try { history.replaceState({ view: 'section', section: 'overview' }, '', BASE_REPORT_URL); } catch (e) {}
 
     document.querySelectorAll('.nav-cloud').forEach(function(cloud) {
       cloud.addEventListener('click', function() {
@@ -6099,9 +6299,14 @@ _LIVE_SCRIPT = """
       });
     });
 
-    const hubHomeBtn = document.getElementById('btn-hub-home');
-    if (hubHomeBtn) {
-      hubHomeBtn.addEventListener('click', function() { returnToHub(false); });
+    const sbSettingsBtn = document.getElementById('sb-settings-btn');
+    if (sbSettingsBtn) {
+      sbSettingsBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const abt = document.getElementById('about-report-btn');
+        if (abt) abt.click();
+      });
     }
 
     const showAllBtn = document.getElementById('btn-show-all');
@@ -6116,22 +6321,10 @@ _LIVE_SCRIPT = """
         return;
       }
       const st = ev.state;
-      if (!st || st.view === 'hub') {
-        if (!document.body.classList.contains('hub-mode')) returnToHub(true);
-        return;
-      }
-      if (st.view === 'section' && st.section) {
+      if (st && st.view === 'section' && st.section) {
         activateSection(st.section, null, true);
-      } else if (st.view === 'all') {
-        if (!document.body.classList.contains('show-all-sections')) toggleShowAll();
-      }
-    });
-
-    window.addEventListener('mouseup', function(e) {
-      if (e.button === 3) {
-        if (document.body.classList.contains('hub-mode')) {
-          e.preventDefault();
-        }
+      } else {
+        activateSection('overview', null, true);
       }
     });
 
@@ -6150,9 +6343,33 @@ _LIVE_SCRIPT = """
     } catch (e) {}
     applyTheme(startTheme, false);
 
+    // Desktop frameless custom window chrome (hidden in standalone browser HTML and on macOS native titlebar)
+    function initDesktopChrome() {
+      const bar = document.getElementById('win-chrome-bar');
+      const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+      if (!bar || !window.pywebview || isMac) return;
+      bar.hidden = false;
+      document.body.classList.add('is-desktop-frameless', 'has-win-chrome');
+      if (bar.dataset.wired) return;
+      bar.dataset.wired = '1';
+      const minB = document.getElementById('win-btn-min');
+      const maxB = document.getElementById('win-btn-max');
+      const clsB = document.getElementById('win-btn-close');
+      const dragEl = document.getElementById('win-chrome-drag');
+      if (minB) minB.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_minimize) window.pywebview.api.window_minimize(); });
+      if (maxB) maxB.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_toggle_maximize) window.pywebview.api.window_toggle_maximize(); });
+      if (clsB) clsB.addEventListener('click', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_close) window.pywebview.api.window_close(); });
+      if (dragEl) dragEl.addEventListener('dblclick', function() { if (window.pywebview && window.pywebview.api && window.pywebview.api.window_toggle_maximize) window.pywebview.api.window_toggle_maximize(); });
+    }
+    initDesktopChrome();
+    window.addEventListener('pywebviewready', initDesktopChrome);
+
     const hash = (window.location.hash || '').replace('#', '');
-    if (['overview', 'deposits', 'benchmarks', 'holdings', 'pit38', 'dcf', 'qual', 'ai'].includes(hash)) {
-      activateSection(hash, null, false);
+    if (['overview', 'holdings', 'transactions', 'deposits', 'benchmarks', 'analysis', 'pit38', 'ai'].includes(hash)) {
+      activateSection(hash, null, true);
+    } else {
+      preparePanelReveals(document.getElementById('overview'), true);
+      resizeVisiblePlots(document.getElementById('overview'));
     }
 
     function escHtml(val) {
@@ -6271,15 +6488,38 @@ _LIVE_SCRIPT = """
       return INDICATOR_GUIDES && INDICATOR_GUIDES.indicators ? INDICATOR_GUIDES.indicators[key] : null;
     }
 
+    var _mathJaxQueue = Promise.resolve();
+
+    function typesetMath(elements) {
+      const targets = (elements || []).filter(Boolean);
+      if (!targets.length) return _mathJaxQueue;
+      _mathJaxQueue = _mathJaxQueue.then(function() {
+        const mj = window.MathJax;
+        if (!mj) return;
+        const ready = (mj.startup && mj.startup.promise) ? mj.startup.promise : Promise.resolve();
+        return ready.then(function() {
+          if (typeof mj.typesetClear === 'function') {
+            try { mj.typesetClear(targets); } catch (_e) {}
+          }
+          if (typeof mj.typesetPromise === 'function') {
+            return mj.typesetPromise(targets);
+          }
+        });
+      }).catch(function() {});
+      return _mathJaxQueue;
+    }
+
     function typesetFormula(tex) {
       const el = document.getElementById('guide-formula');
       if (!el) return;
       el.setAttribute('data-tex', tex || '');
       el.textContent = '\\\\[' + (tex || '') + '\\\\]';
-      if (window.MathJax && typeof MathJax.typesetPromise === 'function') {
-        if (typeof MathJax.typesetClear === 'function') MathJax.typesetClear([el]);
-        MathJax.typesetPromise([el]).catch(function() {});
-      }
+      typesetMath([
+        el,
+        document.getElementById('guide-explanation'),
+        document.getElementById('guide-steps'),
+        document.getElementById('guide-example'),
+      ]);
     }
 
     function renderGuide(record) {
@@ -6300,17 +6540,27 @@ _LIVE_SCRIPT = """
       const ranges = document.getElementById('guide-ranges');
       const items = record.ranges || [];
       if (!items.length) {
-        ranges.innerHTML = '<p class="muted">No reference bands are defined for this indicator. The portfolio value is shown above.</p>';
+        ranges.innerHTML = '<p class="muted">' + (REPORT_LANG === 'pl' ? 'Dla tego wskaźnika nie zdefiniowano przedziałów referencyjnych. Wartość portfela widoczna jest powyżej.' : 'No reference bands are defined for this indicator. The portfolio value is shown above.') + '</p>';
       } else {
         ranges.innerHTML = items.map(function(item) {
           const tone = item.tone === 'pos' || item.tone === 'neg' ? item.tone : 'neutral';
           const marker = item.active
-            ? '<span class="metric-range-you">This portfolio · ' + escHtml(record.range_value || record.display_value || '') + '</span>'
+            ? '<span class="metric-range-you">' + (REPORT_LANG === 'pl' ? 'Ten portfel · ' : 'This portfolio · ') + escHtml(record.range_value || record.display_value || '') + '</span>'
             : '';
           return '<div class="metric-range-item metric-range-' + tone + (item.active ? ' is-active' : '') + '">' +
             '<span class="metric-range-band">' + escHtml(item.band) + marker + '</span>' +
             '<span class="metric-range-meaning">' + escHtml(item.meaning) + '</span></div>';
         }).join('');
+      }
+      const vis = document.getElementById('guide-visual');
+      if (vis) {
+        if (record.visual_svg) {
+          vis.innerHTML = record.visual_svg;
+          vis.hidden = false;
+        } else {
+          vis.innerHTML = '';
+          vis.hidden = true;
+        }
       }
       const select = document.getElementById('guide-jump');
       if (select && record.key) select.value = record.key;
@@ -6343,9 +6593,9 @@ _LIVE_SCRIPT = """
       if (btn) guideReturnBtn = btn;
       closeMetricPopover(false);
       closeAboutPopover(false);
-      renderGuide(record);
       const page = document.getElementById('indicator-guide');
       page.hidden = false;
+      renderGuide(record);
       const back = document.getElementById('guide-back');
       if (back) back.focus();
     }
@@ -6919,17 +7169,25 @@ _LIVE_SCRIPT = """
       const cardsWrap = document.getElementById('pit38-cards-wrap');
       if (cardsWrap) {
         const secCTax = Number(summary.section_c_tax_pln || 0);
+        const secCTaxRnd = Number(summary.section_c_tax_rounded_pln || 0);
         const divDue = Number(summary.dividends_tax_due_pln || 0);
+        const divDueRnd = Number(summary.dividends_tax_due_rounded_pln || 0);
         const totTax = Number(summary.total_tax_due_pln || 0);
-        const rndLbl = tStr('pit_rounded');
+        const totTaxRnd = Number(summary.total_tax_due_rounded_pln || 0);
+        const priorLoss = Number(summary.prior_loss_deducted_pln || 0);
+        const exactLbl = tStr('pit_exact');
+        let eqSub = tStr('pit_eq_sub') + ' · ' + exactLbl + ': ' + fmtNum(secCTax, 2) + ' PLN';
+        if (priorLoss > 0) {
+          eqSub += ' · ' + tStr('pit_prior_loss') + ': −' + fmtNum(priorLoss, 2) + ' PLN';
+        }
 
         cardsWrap.innerHTML = (
           '<div class="pit38-hero-grid">' +
             buildStatCardJs(
               tStr('pit_total') + ' (' + scopeLabel + ')',
-              fmtNum(totTax, 2) + ' PLN',
-              rndLbl + ': ' + Number(summary.total_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-              totTax > 0 ? 'neg' : 'pos',
+              totTaxRnd.toLocaleString('en-US') + ' PLN',
+              exactLbl + ': ' + fmtNum(totTax, 2) + ' PLN',
+              totTaxRnd > 0 ? 'neg' : 'pos',
               'pit38_total_tax',
               'pit38-total-card'
             ) +
@@ -6941,17 +7199,17 @@ _LIVE_SCRIPT = """
           '<div class="pit38-split-grid">' +
             buildStatCardJs(
               tStr('pit_19'),
-              fmtNum(secCTax, 2) + ' PLN',
-              tStr('pit_eq_sub') + ' · ' + rndLbl + ': ' + Number(summary.section_c_tax_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-              secCTax > 0 ? 'neg' : 'pos',
+              secCTaxRnd.toLocaleString('en-US') + ' PLN',
+              eqSub,
+              secCTaxRnd > 0 ? 'neg' : 'pos',
               null,
               'pit38-split-card pit38-split-left'
             ) +
             buildStatCardJs(
               tStr('pit_div'),
-              fmtNum(divDue, 2) + ' PLN',
-              tStr('pit_div_sub') + ' · ' + rndLbl + ': ' + Number(summary.dividends_tax_due_rounded_pln || 0).toLocaleString('en-US') + ' PLN',
-              divDue > 0 ? 'neg' : 'pos',
+              divDueRnd.toLocaleString('en-US') + ' PLN',
+              tStr('pit_div_sub') + ' · ' + exactLbl + ': ' + fmtNum(divDue, 2) + ' PLN',
+              divDueRnd > 0 ? 'neg' : 'pos',
               null,
               'pit38-split-card pit38-split-right'
             ) +
@@ -7344,9 +7602,37 @@ _LIVE_SCRIPT = """
         let inList = false;
         let inSection = false;
         function inlineFmt(s) {
-          return escHtml(s)
+          var placeholders = [];
+          function stash(htmlFrag) {
+            var idx = placeholders.length;
+            placeholders.push(htmlFrag);
+            return '@@MATH_' + idx + '_@@';
+          }
+          var txt = String(s || '');
+          // Preserve explicit display/inline TeX delimiters before markdown formatting
+          txt = txt.replace(/\\$\\$([\\s\\S]+?)\\$\\$/g, function(_m, inner) {
+            return stash('\\\\[' + escHtml(inner.trim()) + '\\\\]');
+          });
+          txt = txt.replace(/\\\\\\[([\\s\\S]+?)\\\\\\]/g, function(_m, inner) {
+            return stash('\\\\[' + escHtml(inner.trim()) + '\\\\]');
+          });
+          txt = txt.replace(/\\\\\\(([\\s\\S]+?)\\\\\\)/g, function(_m, inner) {
+            return stash('\\\\(' + escHtml(inner.trim()) + '\\\\)');
+          });
+          // Smart $...$ detection: only treat as math when it contains math syntax, never currency like $100
+          txt = txt.replace(/\\$([^$\\s][^$]*?)\\$/g, function(m, inner) {
+            if (/[\\\\_^=<>]|\\b(?:frac|sqrt|sum|prod|alpha|beta|sigma|mu|bar|mathrm|text|times|cdot|le|ge)\\b/.test(inner)) {
+              return stash('\\\\(' + escHtml(inner.trim()) + '\\\\)');
+            }
+            return m;
+          });
+          var out = escHtml(txt)
             .replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+            .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+            .replace(/(^|[^*])\\*([^*\\n]+)\\*(?!\\*)/g, '$1<em>$2</em>');
+          return out.replace(/@@MATH_(\\d+)_@@/g, function(_m, i) {
+            return placeholders[Number(i)] || '';
+          });
         }
         lines.forEach(function(rawLine) {
           const line = rawLine.trim();
@@ -7390,12 +7676,18 @@ _LIVE_SCRIPT = """
         if (role === 'assistant') {
           const tag = modelUsed ? ('<div class="ai-chat-model-tag">Model: ' + escHtml(modelUsed) + '</div>') : '';
           row.innerHTML = ADVISOR_AVATAR_SVG + '<div class="ai-chat-msg is-assistant">' + renderChatMarkdown(text) + tag + '</div>';
+          chatThread.appendChild(row);
+          const msgBubble = row.querySelector('.ai-chat-msg');
+          if (msgBubble && /[\\\\\\[\\(]/.test(msgBubble.textContent || '')) {
+            typesetMath([msgBubble]);
+          }
         } else if (role === 'error') {
           row.innerHTML = ADVISOR_AVATAR_SVG + '<div class="ai-chat-msg is-error">' + escHtml(text) + '</div>';
+          chatThread.appendChild(row);
         } else {
           row.innerHTML = '<div class="ai-chat-msg is-user">' + escHtml(text) + '</div>';
+          chatThread.appendChild(row);
         }
-        chatThread.appendChild(row);
         if (shouldScroll !== false) {
           row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
@@ -7520,6 +7812,7 @@ _LIVE_SCRIPT = """
 __QUAL_SCRIPT__
 __DCF_SCRIPT__
 __COMPANY_ANALYSIS_SCRIPT__
+__EDITORIAL_SCRIPT__
 
     // Benchmark quick-toggle buttons
     document.querySelectorAll('[data-bench-trace]').forEach(bindBenchmarkToggleButton);
@@ -7731,16 +8024,34 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         for c in ("pln", "usd", "eur")
     )
 
-    # Panel 1: Overview with FX & income stat, risk drawer, and interactive KPI definitions.
+    holdings_struct = build_holdings_structure_data(data)
+    open_cnt = int(holdings_struct.get("open_positions_count") or 0)
+    dep_ops_df = _ensure_deposit_ops(data)
+    dep_cnt = len(dep_ops_df)
+    tx_total_cnt = sum(len(acc.transactions) for acc in data.accounts)
+    bench_cnt = len(data.benchmarks)
+
+    # Panel 1: Editorial Investment Overview (active immediately on launch!)
+    overview_summary_strip = build_overview_summary_strip_html(
+        data,
+        open_positions_count=open_cnt,
+        deposits_count=dep_cnt,
+        benchmarks_count=bench_cnt,
+        lang=lang,
+    )
+    overview_alloc_activity = build_overview_alloc_and_activity_html(
+        data, holdings_struct, lang=lang
+    )
     panel_overview = (
-        "<section id='overview' class='tab-panel' role='tabpanel'>"
+        "<section id='overview' class='tab-panel active' role='tabpanel'>"
         "<div class='panel-block' id='overview-kpis'>"
-        f"<h2>{t('h_overview')}</h2>"
         f"<div id='live-kpi'>{_kpi_section(data, lang=lang)}</div>"
+        f"{overview_summary_strip}"
         "</div>"
         "<div class='panel-block' id='nav-history'>"
         f"{_chart(plot_nav_with_deposits(data.nav, data.currency), plot_id='chart-nav', lang=lang)}"
         "</div>"
+        f"{overview_alloc_activity}"
         "<div class='panel-block' id='risk-monthly'>"
         f"<h2>{t('h_risk_monthly')}</h2>"
         f"<div id='live-risk'>{_risk_cards_html(data.risk, data.trade_stats, lang=lang)}</div>"
@@ -7776,10 +8087,11 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         "</section>"
     )
 
-    # Panel 4: Holdings (Portfolio Allocation with amounts & %, Earnings & Revisions Radar, Company P&L chart)
-    holdings_struct = build_holdings_structure_data(data)
+    # Panel 4: Positions / Holdings (Sortable Positions Ledger + Allocation + Radar + Company P&L chart)
+    positions_ledger_html = build_positions_ledger_html(data, lang=lang)
     panel_holdings = (
         "<section id='holdings' class='tab-panel' role='tabpanel'>"
+        f"{positions_ledger_html}"
         "<div class='panel-block holdings-structure-panel' id='holdings-structure-panel'>"
         f"<h2>{t('h_allocation')}</h2>"
         f"<div id='live-holdings-structure'>{_holdings_structure_html(holdings_struct, lang=lang)}</div>"
@@ -7791,6 +8103,9 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         "</div>"
         "</section>"
     )
+
+    # Panel 4b: Editorial Transactions Financial Ledger
+    panel_transactions = build_transactions_section_html(data, lang=lang)
 
     # Panel 5: Polish PIT-38 Tax Settlement (Clean 3-stat architectural layout)
     panel_pit38 = _pit38_section_html(data, lang=lang)
@@ -7840,39 +8155,8 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         )
     panel_ai = _ai_section_html(data, ai_status, lang=lang)
 
-    open_cnt = int(holdings_struct.get("open_positions_count") or 0)
-    dep_ops_df = _ensure_deposit_ops(data)
-    dep_cnt = len(dep_ops_df)
-    dep_total = float(dep_ops_df["amount"].sum()) if not dep_ops_df.empty else 0.0
     pit_obj = _ensure_pit38(data)
     pit_years_cnt = len(pit_obj.by_year)
-    pit_payload = pit_obj.to_payload()
-    if pit_obj.latest_year is not None and str(pit_obj.latest_year) in pit_payload["by_year"]:
-        pit_cur_sum = pit_payload["by_year"][str(pit_obj.latest_year)]
-    else:
-        pit_cur_sum = pit_payload["all_years_summary"]
-    pit_latest_tax = float(pit_cur_sum.get("total_tax_due_pln", 0.0) or 0.0)
-    curr_u = data.currency.upper()
-    monitored_syms: set[str] = set()
-    for _e in list(qual_catalog.get("saved_archive") or []) + list(
-        dcf_catalog.get("saved_archive") or []
-    ):
-        if isinstance(_e, dict) and _e.get("symbol"):
-            monitored_syms.add(str(_e["symbol"]).upper())
-    mon_cnt = len(monitored_syms)
-    tile_stats: dict[str, str] = {
-        "overview": f"{_fmt_num(data.measures.final_value, 0)} {curr_u}",
-        "deposits": f"{_fmt_num(dep_total, 0)} {curr_u}",
-        "benchmarks": "4+",
-        "holdings": f"{open_cnt}",
-        "pit38": f"{_fmt_num(pit_latest_tax, 2)} PLN",
-        "analysis": (
-            f"{mon_cnt} zapisanych"
-            if (lang == "pl" and mon_cnt)
-            else (f"{mon_cnt} saved" if mon_cnt else "DCF · 25")
-        ),
-        "ai": "AI Chat",
-    }
     nav_previews: dict[str, dict[str, str]] = {
         "overview": {
             "stat": f"{data.measures.period_days}d",
@@ -7932,11 +8216,11 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         .replace("__CUSTOM_BENCHMARKS_JSON__", json.dumps(data.custom_benchmarks))
         .replace(
             "__METRIC_DEFINITIONS_JSON__",
-            json.dumps(definitions_json_map()).replace("<", "\\u003c"),
+            json.dumps(definitions_json_map(lang)).replace("<", "\\u003c"),
         )
         .replace(
             "__INDICATOR_GUIDES_JSON__",
-            json.dumps(build_indicator_guides(data)).replace("<", "\\u003c"),
+            json.dumps(build_indicator_guides(data, language=lang)).replace("<", "\\u003c"),
         )
         .replace("__DEPOSITS_JSON__", json.dumps(_deposits_payload(data)))
         .replace("__PIT38_JSON__", json.dumps(_ensure_pit38(data).to_payload()))
@@ -7952,13 +8236,23 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         .replace("__QUAL_SCRIPT__", QUAL_SCRIPT)
         .replace("__DCF_SCRIPT__", DCF_SCRIPT)
         .replace("__COMPANY_ANALYSIS_SCRIPT__", COMPANY_ANALYSIS_SCRIPT)
+        .replace("__EDITORIAL_SCRIPT__", EDITORIAL_SCRIPT)
+        .replace("__SECTION_META_JSON__", build_section_meta_json(lang))
         .replace("__NAV_PREVIEWS_JSON__", json.dumps(nav_previews).replace("<", "\\u003c"))
     )
 
     data_notice = (
-        "Synthetic demo: fictional trades, quotes, FX, and indices. No network access."
+        (
+            "Tryb demo offline: syntetyczne transakcje, notowania, kursy FX i indeksy bez dostępu do sieci."
+            if lang == "pl"
+            else "Synthetic demo: fictional trades, quotes, FX, and indices. No network access."
+        )
         if data.is_demo
-        else "Prices: Yahoo Finance. FX: NBP Table A with Yahoo fallback. Quotes may be delayed."
+        else (
+            "Ceny: Yahoo Finance. Kursy walut: NBP Tabela A (zapasowo Yahoo). Notowania mogą być opóźnione."
+            if lang == "pl"
+            else "Prices: Yahoo Finance. FX: NBP Table A with Yahoo fallback. Quotes may be delayed."
+        )
     )
     theme_icon = "☀️" if theme_val == "dark" else "🌙"
 
@@ -7985,108 +8279,162 @@ window.MathJax = {{
 }};
 </script>
 <script>{_mathjax_bundle()}</script>
-<style>{_CSS}{_DESIGN_CSS}{DCF_CSS}{QUAL_CSS}{COMPANY_ANALYSIS_CSS}{_DARK_CSS}</style>
+<style>{_CSS}{_DESIGN_CSS}{DCF_CSS}{QUAL_CSS}{COMPANY_ANALYSIS_CSS}{_DARK_CSS}{EDITORIAL_CSS}</style>
 </head>
-<body class="hub-mode">
-<div class="container">
-<header class="hero">
-  <div class="hero-title-group">
-    <div class="hero-brand-row">
-      <span class="hero-brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="3 17 9 11 13 15 21 7"></polyline>
-          <polyline points="15 7 21 7 21 13"></polyline>
-        </svg>
-      </span>
-      <h1>Stock Portfolio Tracker</h1>
-    </div>
-    <div class="hero-meta">
-      <span>{t("accounts")} <b>{account_ids}</b></span>
-      <span class="meta-sep" aria-hidden="true">·</span>
-      <span>{t("as_of")} <b id="live-as-of">{as_of_with_time}</b></span>
-      <span class="meta-sep" aria-hidden="true">·</span>
-      <span>{t("period")} <b id="live-period-days">{data.measures.period_days} {t("days")}</b></span>
-    </div>
+<body>
+<div class="win-chrome-bar" id="win-chrome-bar" hidden>
+  <div class="win-chrome-drag pywebview-drag-region" id="win-chrome-drag">
+    <span class="win-chrome-dot" aria-hidden="true"></span>
+    <span>Stock Portfolio Tracker</span>
   </div>
-  <div class="hero-actions">
-    <div class="currency-switcher" role="group" aria-label="Report currency">
-      <span class="currency-switch-label">{t("currency")}</span>
-      {curr_buttons_html}
-    </div>
-    <button type="button" class="theme-toggle-btn" id="theme-toggle-btn" title="Toggle dark / light mode" aria-label="Toggle dark mode">
-      <span id="theme-toggle-icon" aria-hidden="true">{theme_icon}</span>
+  <div class="win-chrome-controls">
+    <button type="button" class="win-ctrl-btn" id="win-btn-min" aria-label="Minimize">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"/></svg>
     </button>
-    <button type="button" class="live-trigger is-on" id="live-market-badge" title="Toggle 5-second live polling. Provider quotes may be delayed.">
-      <span class="live-dot on" id="live-dot"></span>
-      <span id="live-status-text">{t("live_on")}</span>
+    <button type="button" class="win-ctrl-btn" id="win-btn-max" aria-label="Maximize">
+      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
     </button>
-    <button type="button" class="about-trigger" id="about-report-btn" aria-haspopup="dialog" aria-expanded="false" title="Report metadata, data sources, and disclaimer">
-      {t("about")}
+    <button type="button" class="win-ctrl-btn is-close" id="win-btn-close" aria-label="Close">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
     </button>
   </div>
-</header>
-
-<div class="section-switcher-wrap">
-  <button type="button" class="hub-home-btn" id="btn-hub-home" title="{t("hub")}">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-    <span>{t("hub")}</span>
-  </button>
-  <div class="nav-clouds" role="tablist" aria-label="Report sections">
-    <button type="button" class="nav-cloud" style="--tile-idx:0" data-target="overview" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span></span>
-      <span class="cloud-title">{t("mod_overview")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["overview"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud" style="--tile-idx:1" data-target="deposits" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M4 19h16"/></svg></span></span>
-      <span class="cloud-title">{t("mod_deposits")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["deposits"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud" style="--tile-idx:2" data-target="benchmarks" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="16 7 21 7 21 12"/></svg></span></span>
-      <span class="cloud-title">{t("mod_benchmarks")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["benchmarks"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud" style="--tile-idx:3" data-target="holdings" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg></span></span>
-      <span class="cloud-title">{t("mod_holdings")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["holdings"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud" style="--tile-idx:4" data-target="pit38" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span></span>
-      <span class="cloud-title">{t("mod_pit38")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["pit38"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud" style="--tile-idx:5" data-target="analysis" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><path d="M8 11l2 2 4-4"/></svg></span><span class="nav-pill-tag is-analysis">DCF · 25</span></span>
-      <span class="cloud-title">{t("mod_analysis")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["analysis"])}</span></span>
-    </button>
-
-    <button type="button" class="nav-cloud nav-ai" style="--tile-idx:6" data-target="ai" role="tab" aria-selected="false">
-      <span class="tile-head"><span class="tile-icon-box"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg></span><span class="nav-pill-tag">AI</span></span>
-      <span class="cloud-title">{t("mod_ai")}</span>
-      <span class="tile-footer"><span class="tile-stat">{html_lib.escape(tile_stats["ai"])}</span></span>
-    </button>
-  </div>
-  <button type="button" class="view-mode-btn" id="btn-show-all">{t("show_all")}</button>
-  <div id="nav-hover-preview" class="nav-hover-preview" role="tooltip" hidden aria-hidden="true"></div>
 </div>
 
-{panel_overview}
-{panel_deposits}
-{panel_benchmarks}
-{panel_holdings}
-{panel_pit38}
-{panel_analysis}
-{panel_ai}
+<div class="ed-app-shell">
+  <aside class="ed-sidebar" id="ed-sidebar" aria-label="Main navigation">
+    <div class="sb-brand">
+      <div class="sb-brand-left">
+        <span class="sb-mark" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
+        </span>
+        <div class="sb-brand-text">
+          <span class="sb-brand-name">Stock Portfolio</span>
+          <span class="sb-brand-sub">Editorial Ledger</span>
+        </div>
+      </div>
+      <button type="button" class="sb-collapse-btn" id="sidebar-collapse-btn" title="{t("sb_collapse")}" aria-label="{t("sb_collapse")}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+    </div>
+
+    <nav class="sb-nav" role="tablist" aria-label="Report sections">
+      <div class="sb-group">
+        <span class="sb-group-label">{t("sb_main_group")}</span>
+
+        <button type="button" class="nav-cloud sb-item active" data-target="overview" role="tab" aria-selected="true" title="{t("mod_overview")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.2"/><rect x="14" y="3" width="7" height="5" rx="1.2"/><rect x="14" y="12" width="7" height="9" rx="1.2"/><rect x="3" y="16" width="7" height="5" rx="1.2"/></svg></span>
+          <span class="sb-item-label">{t("mod_overview")}</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="holdings" role="tab" aria-selected="false" title="{t("mod_holdings")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg></span>
+          <span class="sb-item-label">{t("mod_holdings")}</span>
+          <span class="sb-item-meta">{open_cnt}</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="transactions" role="tab" aria-selected="false" title="{t("mod_transactions")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span>
+          <span class="sb-item-label">{t("mod_transactions")}</span>
+          <span class="sb-item-meta">{tx_total_cnt}</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="deposits" role="tab" aria-selected="false" title="{t("mod_deposits")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M4 19h16"/></svg></span>
+          <span class="sb-item-label">{t("mod_deposits")}</span>
+          <span class="sb-item-meta">{dep_cnt}</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="benchmarks" role="tab" aria-selected="false" title="{t("mod_benchmarks")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="16 7 21 7 21 12"/></svg></span>
+          <span class="sb-item-label">{t("mod_benchmarks")}</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="analysis" role="tab" aria-selected="false" title="{t("mod_analysis")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><path d="M8 11l2 2 4-4"/></svg></span>
+          <span class="sb-item-label">{t("mod_analysis")}</span>
+          <span class="sb-item-meta">DCF</span>
+        </button>
+
+        <button type="button" class="nav-cloud sb-item" data-target="pit38" role="tab" aria-selected="false" title="{t("mod_pit38")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
+          <span class="sb-item-label">{t("mod_pit38")}</span>
+        </button>
+      </div>
+
+      <div class="sb-group">
+        <span class="sb-group-label">{t("sb_tools_group")}</span>
+
+        <button type="button" class="nav-cloud sb-item nav-ai" data-target="ai" role="tab" aria-selected="false" title="{t("mod_ai")}">
+          <span class="sb-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg></span>
+          <span class="sb-item-label">{t("mod_ai")}</span>
+        </button>
+      </div>
+    </nav>
+
+    <div class="sb-footer">
+      <button type="button" class="sb-footer-btn" id="btn-show-all" title="{t("show_all")}">
+        <span class="sb-item-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.2"/><rect x="3" y="14" width="18" height="6" rx="1.2"/></svg></span>
+        <span class="sb-footer-label">{t("show_all")}</span>
+      </button>
+      <button type="button" class="sb-footer-btn" id="sb-settings-btn" title="{t("sb_settings")}">
+        <span class="sb-item-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <span class="sb-footer-label">{t("sb_settings")}</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="sb-backdrop" id="sb-backdrop" hidden></div>
+
+  <div class="ed-workspace">
+    <header class="ed-topbar">
+      <div class="ed-topbar-left">
+        <button type="button" class="ed-mobile-menu-btn" id="mobile-menu-btn" aria-label="{t("sb_menu")}">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="ed-page-heading">
+          <h1 class="ed-page-title" id="ed-page-title">{t("h_overview")}</h1>
+          <p class="ed-page-subtitle" id="ed-page-subtitle">{t("ed_sub_overview")}</p>
+        </div>
+      </div>
+
+      <div class="ed-topbar-right">
+        <div class="ed-meta-strip">
+          <span>{t("accounts")} <b>{account_ids}</b></span>
+          <span aria-hidden="true">·</span>
+          <span><b id="live-as-of">{as_of_with_time}</b></span>
+          <span aria-hidden="true">·</span>
+          <span><b id="live-period-days">{data.measures.period_days} {t("days")}</b></span>
+        </div>
+        <div class="currency-switcher" role="group" aria-label="Report currency">
+          <span class="currency-switch-label">{t("currency")}</span>
+          {curr_buttons_html}
+        </div>
+        <button type="button" class="theme-toggle-btn" id="theme-toggle-btn" title="Toggle dark / light mode" aria-label="Toggle dark mode">
+          <span id="theme-toggle-icon" aria-hidden="true">{theme_icon}</span>
+        </button>
+        <button type="button" class="live-trigger is-on" id="live-market-badge" title="Toggle 5-second live polling. Provider quotes may be delayed.">
+          <span class="live-dot on" id="live-dot"></span>
+          <span id="live-status-text">{t("live_on")}</span>
+        </button>
+        <button type="button" class="about-trigger" id="about-report-btn" aria-haspopup="dialog" aria-expanded="false" title="Report metadata, data sources, and disclaimer">
+          {t("about")}
+        </button>
+      </div>
+    </header>
+
+    <main class="ed-main">
+      {panel_overview}
+      {panel_holdings}
+      {panel_transactions}
+      {panel_deposits}
+      {panel_benchmarks}
+      {panel_analysis}
+      {panel_pit38}
+      {panel_ai}
+    </main>
+  </div>
+</div>
 {_metric_popover_html(generated, data_notice, lang=lang)}
-</div>
 {live_script}
 </body>
 </html>"""

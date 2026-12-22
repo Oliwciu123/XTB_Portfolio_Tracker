@@ -4234,7 +4234,7 @@ build = [
 ]
 desktop = [
     { name = "pywebview" },
-    { name = "tkinterdnd2" },
+    { name = "tkinterdnd2", marker = "sys_platform != 'darwin'" },
 ]
 notebook = [
     { name = "ipykernel", version = "7.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -4269,7 +4269,7 @@ requires-dist = [
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0" },
     { name = "pywebview", marker = "extra == 'desktop'", specifier = ">=5.1" },
     { name = "requests", specifier = ">=2.31" },
-    { name = "tkinterdnd2", marker = "extra == 'desktop'", specifier = ">=0.4" },
+    { name = "tkinterdnd2", marker = "sys_platform != 'darwin' and extra == 'desktop'", specifier = ">=0.4" },
     { name = "tzdata", specifier = ">=2024.1" },
     { name = "yfinance", specifier = ">=0.2" },
 ]

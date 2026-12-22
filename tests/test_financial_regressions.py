@@ -12,7 +12,14 @@ from stock_portfolio_tracker.flows import build_cumulative_deposits, extract_dep
 from stock_portfolio_tracker.fx import convert_value
 from stock_portfolio_tracker.models import Account, Transaction
 from stock_portfolio_tracker.returns import CashFlow, compute_return_measures, xirr
-from stock_portfolio_tracker.risk import _sortino, drawdown_from_returns
+from stock_portfolio_tracker.risk import (
+    TRADING_DAYS,
+    _max_drawdown_details,
+    _sortino,
+    compute_risk_stats,
+    drawdown_from_returns,
+    resolve_risk_free_rate,
+)
 
 
 def tx(code, currency, amount, kind, day="2026-10-20", comment="", symbol=None, shares=None):
@@ -137,8 +144,43 @@ def test_sortino_uses_all_observations_and_zero_target():
 
 
 def test_initial_loss_is_drawdown():
-    returns = pd.Series([-0.1, 0.01], index=pd.date_range("2026-01-01", periods=2))
+    returns = pd.Series([-0.1, -0.1], index=pd.date_range("2026-01-01", periods=2))
     assert drawdown_from_returns(returns).iloc[0] == pytest.approx(-0.1)
+    mdd, start, end, peak, trough, peak_is_initial = _max_drawdown_details(returns)
+    assert peak_is_initial is True
+    assert peak == pytest.approx(1.0)
+    assert trough == pytest.approx(0.81)
+    assert trough / peak - 1 == pytest.approx(mdd)
+    assert start == returns.index[0]
+    assert end == returns.index[1]
+
+
+def test_currency_risk_free_rates_and_capm_jensen_alpha():
+    rf_pln, _ = resolve_risk_free_rate("PLN", use_live=False)
+    rf_usd, _ = resolve_risk_free_rate("USD", use_live=False)
+    rf_eur, _ = resolve_risk_free_rate("EUR", use_live=False)
+    assert rf_pln == pytest.approx(0.0375)
+    assert rf_usd == pytest.approx(0.0435)
+    assert rf_eur == pytest.approx(0.0275)
+
+    idx = pd.date_range("2026-01-01", periods=20, freq="B")
+    # Synthetic benchmark growing steadily with variance; portfolio = 1.5 * bench + const excess
+    bench_rets = pd.Series(
+        [0.01, -0.005, 0.008, -0.004, 0.012, 0.003, -0.006, 0.009, 0.002, -0.003] * 2,
+        index=idx,
+    )
+    bench_levels = 100.0 * (1.0 + bench_rets).cumprod()
+    rf = 0.05
+    rf_d = rf / TRADING_DAYS
+    true_alpha_annual = 0.04
+    # CAPM exact construction: r_p - r_f = alpha_d + 1.5 * (r_b - r_f)
+    port_rets = rf_d + (true_alpha_annual / TRADING_DAYS) + 1.5 * (bench_rets - rf_d)
+
+    stats = compute_risk_stats(port_rets, benchmarks={"Bench": bench_levels}, risk_free_annual=rf)
+    assert stats.risk_free_annual == pytest.approx(rf)
+    rel = stats.benchmarks[0]
+    assert rel.beta == pytest.approx(1.5, rel=1e-6)
+    assert rel.alpha_annual == pytest.approx(true_alpha_annual, abs=1e-4)
 
 
 def test_same_day_xirr_is_undefined():

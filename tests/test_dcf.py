@@ -368,6 +368,379 @@ def test_generate_dcf_dual_ai_compares_two_models_computes_sensitivity_and_surfa
     assert res["saved_at"].endswith(("CET", "CEST"))
 
 
+def test_palantir_style_growth_tax_convergence_raises_tax_to_marginal_and_lowers_iv():
+    stage = dcf.classify_company_lifecycle(
+        ebit_margin_pct=16.0,
+        y1_rev_growth_pct=28.0,
+        y2_rev_growth_pct=24.0,
+        eff_tax_pct=1.37,
+        marginal_tax_pct=25.0,
+        nol_m=0.0,
+    )
+    assert stage == "growth"
+
+    today_pltr = {
+        "lifecycle_stage": "growth",
+        "current_price": 65.0,
+        "market_cap_m": 145000.0,
+        "total_debt_m": 250.0,
+        "cash_m": 4500.0,
+        "revenue_ttm_m": 2900.0,
+        "ebit_margin_ttm_pct": 16.0,
+        "effective_tax_rate_pct": 1.37,
+        "marginal_tax_rate_pct": 25.0,
+        "nol_carryforward_m": 0.0,
+        "beta": 1.65,
+        "rf_pct": 4.25,
+        "erp_pct": 4.23,
+        "credit_spread_pct": 0.92,
+        "sales_to_capital": 3.0,
+    }
+    scenario_pltr = {
+        "lifecycle_stage": "growth",
+        "horizon_years": 9,
+        "y1_rev_growth_pct": 28.0,
+        "y2_rev_growth_pct": 24.0,
+        "y3_rev_growth_pct": 20.0,
+        "target_ebit_margin_pct": 34.0,
+        "sales_to_capital": 3.0,
+        "terminal_growth_pct": 3.0,
+        "terminal_roic_pct": 15.0,
+        "fade_beta": True,
+        "terminal_beta": 1.10,
+    }
+
+    res = dcf.compute_simple_dcf_model(today_pltr, scenario_pltr)
+    sched = res["schedule"]
+    assert len(sched) == 9
+    # Year 1 holds the observed 1.37% effective tax rate; final explicit year & terminal year strictly hit 25.0%
+    assert sched[0]["tax_rate_pct"] == pytest.approx(1.4, abs=0.1)
+    assert sched[-1]["tax_rate_pct"] == pytest.approx(25.0, abs=0.1)
+    assert res["terminal_row"]["tax_rate_pct"] == pytest.approx(25.0, abs=0.05)
+    assert res["terminal_tax_rate_pct"] == pytest.approx(25.0, abs=0.05)
+    # After-tax cost of debt uses statutory marginal tax (25%), NOT temporary 1.37% effective tax
+    expected_kd_after = (4.25 + 0.92) * (1.0 - 0.25)
+    assert res["kd_aftertax_pct"] == pytest.approx(expected_kd_after, abs=0.02)
+    # Beta/WACC maturation lowers WACC from start toward mature terminal level
+    assert res["wacc_terminal_pct"] < res["wacc_pct"]
+    # Converging tax to 25% must yield strictly lower intrinsic value than naively holding 1.37% forever
+    naive_flat = dcf.compute_simple_dcf_model(
+        {**today_pltr, "marginal_tax_rate_pct": 5.0},
+        scenario_pltr,
+    )
+    assert res["intrinsic_value"] < naive_flat["intrinsic_value"]
+
+
+def test_pre_profit_startup_negative_ebit_accumulates_and_uses_nol_shield():
+    stage = dcf.classify_company_lifecycle(
+        ebit_margin_pct=-15.0,
+        y1_rev_growth_pct=45.0,
+        y2_rev_growth_pct=35.0,
+        eff_tax_pct=0.0,
+        marginal_tax_pct=25.0,
+        nol_m=50.0,
+    )
+    assert stage == "startup"
+
+    res = dcf.compute_simple_dcf_model(
+        {
+            "lifecycle_stage": "startup",
+            "current_price": 20.0,
+            "market_cap_m": 2000.0,
+            "total_debt_m": 100.0,
+            "cash_m": 300.0,
+            "revenue_ttm_m": 400.0,
+            "ebit_margin_ttm_pct": -15.0,
+            "effective_tax_rate_pct": 0.0,
+            "marginal_tax_rate_pct": 25.0,
+            "nol_carryforward_m": 50.0,
+            "beta": 1.80,
+            "rf_pct": 4.25,
+            "erp_pct": 4.23,
+            "credit_spread_pct": 3.14,
+            "sales_to_capital": 2.4,
+        },
+        {
+            "lifecycle_stage": "startup",
+            "horizon_years": 10,
+            "y1_rev_growth_pct": 45.0,
+            "y2_rev_growth_pct": 35.0,
+            "y3_rev_growth_pct": 28.0,
+            "target_ebit_margin_pct": 20.0,
+            "sales_to_capital": 2.4,
+            "terminal_growth_pct": 3.0,
+            "terminal_roic_pct": 12.0,
+            "fade_beta": True,
+            "terminal_beta": 1.10,
+        },
+    )
+    sched = res["schedule"]
+    assert res["intrinsic_value"] > 0.0
+    # Negative EBIT in Year 1 accumulates NOL and pays 0% tax
+    assert sched[0]["ebit_m"] < 0
+    assert sched[0]["tax_rate_pct"] == 0.0
+    assert sched[0]["nol_end_m"] > 50.0
+    # Margin turns positive mid-horizon and converges to 20%, NOL depletes, Terminal hits 25% marginal tax
+    assert sched[-1]["ebit_margin_pct"] == pytest.approx(20.0, abs=0.1)
+    assert res["terminal_row"]["tax_rate_pct"] == pytest.approx(25.0, abs=0.05)
+    assert res["wacc_terminal_pct"] < res["wacc_pct"]
+
+
+def test_mature_and_decline_lifecycle_classification_and_mechanics():
+    assert (
+        dcf.classify_company_lifecycle(
+            ebit_margin_pct=28.0,
+            y1_rev_growth_pct=5.0,
+            y2_rev_growth_pct=4.5,
+            eff_tax_pct=21.0,
+            marginal_tax_pct=25.0,
+        )
+        == "mature"
+    )
+    assert (
+        dcf.classify_company_lifecycle(
+            ebit_margin_pct=12.0,
+            y1_rev_growth_pct=-2.0,
+            y2_rev_growth_pct=0.5,
+            eff_tax_pct=22.0,
+            marginal_tax_pct=25.0,
+        )
+        == "decline"
+    )
+
+    mature_res = dcf.compute_simple_dcf_model(
+        {
+            "lifecycle_stage": "mature",
+            "current_price": 60.0,
+            "market_cap_m": 60000.0,
+            "total_debt_m": 20000.0,
+            "cash_m": 8000.0,
+            "revenue_ttm_m": 30000.0,
+            "ebit_margin_ttm_pct": 28.0,
+            "effective_tax_rate_pct": 19.0,
+            "marginal_tax_rate_pct": 25.0,
+            "beta": 1.25,
+            "rf_pct": 4.25,
+            "erp_pct": 4.23,
+            "credit_spread_pct": 0.92,
+        },
+        {
+            "lifecycle_stage": "mature",
+            "horizon_years": 6,
+            "y1_rev_growth_pct": 5.0,
+            "y2_rev_growth_pct": 4.5,
+            "y3_rev_growth_pct": 4.0,
+            "target_ebit_margin_pct": 28.5,
+            "sales_to_capital": 2.2,
+            "terminal_growth_pct": 2.5,
+        },
+    )
+    # Mature defaults to fade_beta=False -> constant WACC
+    assert mature_res["wacc_pct"] == pytest.approx(mature_res["wacc_terminal_pct"], abs=1e-4)
+
+    decline_res = dcf.compute_simple_dcf_model(
+        {
+            "lifecycle_stage": "decline",
+            "current_price": 25.0,
+            "market_cap_m": 2500.0,
+            "total_debt_m": 1200.0,
+            "cash_m": 300.0,
+            "revenue_ttm_m": 4000.0,
+            "ebit_margin_ttm_pct": 12.0,
+            "effective_tax_rate_pct": 22.0,
+            "marginal_tax_rate_pct": 25.0,
+            "beta": 1.15,
+            "rf_pct": 4.25,
+            "erp_pct": 4.23,
+            "credit_spread_pct": 2.21,
+        },
+        {
+            "lifecycle_stage": "decline",
+            "horizon_years": 4,
+            "y1_rev_growth_pct": -2.0,
+            "y2_rev_growth_pct": -1.0,
+            "y3_rev_growth_pct": 0.0,
+            "target_ebit_margin_pct": 9.0,
+            "sales_to_capital": 1.8,
+            "terminal_growth_pct": 1.0,
+        },
+    )
+    # Decline stage: shrinking revenue requires 0 reinvestment in Y1, and zero excess terminal ROIC (ROIC = WACC)
+    assert decline_res["schedule"][0]["reinv_m"] == 0.0
+    expected_term_reinv = (1.0 / decline_res["wacc_terminal_pct"]) * 100.0
+    assert decline_res["terminal_reinv_rate_pct"] == pytest.approx(expected_term_reinv, abs=0.2)
+
+
+def test_wacc_maturation_beta_spread_and_debt_weight_drivers():
+    today_base = {
+        "lifecycle_stage": "growth",
+        "current_price": 50.0,
+        "market_cap_m": 20000.0,
+        "total_debt_m": 500.0,  # Initial D/(E+D) ~ 2.4%
+        "cash_m": 2000.0,
+        "revenue_ttm_m": 3000.0,
+        "ebit_margin_ttm_pct": 18.0,
+        "effective_tax_rate_pct": 8.0,
+        "marginal_tax_rate_pct": 25.0,
+        "beta": 1.65,
+        "rf_pct": 4.25,
+        "erp_pct": 4.23,
+        "credit_spread_pct": 2.21,  # BB rating today
+    }
+    base_sc = {
+        "lifecycle_stage": "growth",
+        "horizon_years": 8,
+        "y1_rev_growth_pct": 24.0,
+        "y2_rev_growth_pct": 20.0,
+        "y3_rev_growth_pct": 16.0,
+        "target_ebit_margin_pct": 28.0,
+        "sales_to_capital": 2.5,
+        "terminal_growth_pct": 2.8,
+        "terminal_roic_pct": 14.0,
+    }
+    flat = dcf.compute_simple_dcf_model(today_base, {**base_sc, "fade_wacc": False})
+    beta_only = dcf.compute_simple_dcf_model(
+        today_base,
+        {
+            **base_sc,
+            "fade_wacc": True,
+            "terminal_beta": 1.05,
+            "terminal_spread_pct": 2.21,
+            "terminal_debt_weight_pct": flat["debt_weight_pct"],
+        },
+    )
+    beta_and_spread = dcf.compute_simple_dcf_model(
+        today_base,
+        {
+            **base_sc,
+            "fade_wacc": True,
+            "terminal_beta": 1.05,
+            "terminal_spread_pct": 0.92,  # Rating upgrades BB -> A+
+            "terminal_debt_weight_pct": flat["debt_weight_pct"],
+        },
+    )
+    full_maturation = dcf.compute_simple_dcf_model(
+        today_base,
+        {
+            **base_sc,
+            "fade_wacc": True,
+            "terminal_beta": 1.05,
+            "terminal_spread_pct": 0.92,
+            "terminal_debt_weight_pct": 15.0,  # Mature target D/(E+D) rises to 15%
+        },
+    )
+
+    # Each driver independently lowers terminal WACC and raises intrinsic value
+    assert beta_only["wacc_terminal_pct"] < flat["wacc_terminal_pct"]
+    assert beta_and_spread["wacc_terminal_pct"] < beta_only["wacc_terminal_pct"]
+    assert full_maturation["wacc_terminal_pct"] < beta_and_spread["wacc_terminal_pct"]
+    assert (
+        flat["intrinsic_value"]
+        < beta_only["intrinsic_value"]
+        < beta_and_spread["intrinsic_value"]
+        < full_maturation["intrinsic_value"]
+    )
+    assert full_maturation["ke_terminal_pct"] < full_maturation["ke_pct"]
+    assert full_maturation["kd_aftertax_terminal_pct"] < full_maturation["kd_aftertax_pct"]
+    assert full_maturation["debt_weight_terminal_pct"] == pytest.approx(15.0, abs=0.1)
+
+
+def test_dual_dcf_consensus_averages_and_most_likely_verdict():
+    models = [
+        {
+            "id": "gemini-4-neon-xhigh",
+            "label": "Gemini 4 Neon Extra High",
+            "most_likely_scenario": "neutral",
+            "probability_rationale": "Backlog visibility favors base execution.",
+            "scenarios": {
+                "bear": {"probability_pct": 20.0, "valuation": {"intrinsic_value": 80.0}},
+                "neutral": {"probability_pct": 50.0, "valuation": {"intrinsic_value": 120.0}},
+                "bull": {"probability_pct": 30.0, "valuation": {"intrinsic_value": 160.0}},
+            },
+        },
+        {
+            "id": "claude-opus-5-5-high",
+            "label": "Claude Opus 5.5 High",
+            "most_likely_scenario": "neutral",
+            "probability_rationale": "Normalizing growth and tax support base case.",
+            "scenarios": {
+                "bear": {"probability_pct": 30.0, "valuation": {"intrinsic_value": 70.0}},
+                "neutral": {"probability_pct": 55.0, "valuation": {"intrinsic_value": 110.0}},
+                "bull": {"probability_pct": 15.0, "valuation": {"intrinsic_value": 140.0}},
+            },
+        },
+    ]
+    cons = dcf.compute_dual_dcf_consensus(models, current_price=100.0)
+    assert cons["scenarios"]["bear"]["avg_iv"] == pytest.approx(75.0)
+    assert cons["scenarios"]["neutral"]["avg_iv"] == pytest.approx(115.0)
+    assert cons["scenarios"]["bull"]["avg_iv"] == pytest.approx(150.0)
+    assert cons["scenarios"]["bear"]["avg_probability_pct"] == pytest.approx(25.0)
+    assert cons["scenarios"]["neutral"]["avg_probability_pct"] == pytest.approx(52.5)
+    assert cons["scenarios"]["bull"]["avg_probability_pct"] == pytest.approx(22.5)
+    assert cons["most_likely_scenario"] == "neutral"
+    assert cons["models_agree_on_most_likely"] is True
+    # Expected IV = 0.25*75 + 0.525*115 + 0.225*150 = 18.75 + 60.375 + 33.75 = 112.875 -> 112.88
+    assert cons["expected_iv"] == pytest.approx(112.88, abs=0.02)
+
+    # Divergent picks still select highest combined probability and flag disagreement
+    models[0]["most_likely_scenario"] = "bull"
+    models[0]["scenarios"]["bull"]["probability_pct"] = 45.0
+    models[0]["scenarios"]["neutral"]["probability_pct"] = 35.0
+    cons_div = dcf.compute_dual_dcf_consensus(models, current_price=100.0)
+    assert cons_div["models_agree_on_most_likely"] is False
+    assert cons_div["most_likely_scenario"] == "neutral"
+
+
+def test_peer_sector_tax_benchmarks_and_scenario_structural_credits():
+    # US Technology peers settle around ~18.5% rather than flat 25% statutory, while Energy sits higher
+    us_tech_tax = dcf.sector_peer_tax_rate("Technology", "US")
+    us_energy_tax = dcf.sector_peer_tax_rate("Energy", "US")
+    pl_tech_tax = dcf.sector_peer_tax_rate("Technology", "PL")
+    assert 16.0 <= us_tech_tax <= 20.0
+    assert us_energy_tax > us_tech_tax
+    assert pl_tech_tax <= 19.0
+
+    today = {
+        "lifecycle_stage": "growth",
+        "current_price": 65.0,
+        "market_cap_m": 145000.0,
+        "total_debt_m": 250.0,
+        "cash_m": 4500.0,
+        "revenue_ttm_m": 2900.0,
+        "ebit_margin_ttm_pct": 16.0,
+        "effective_tax_rate_pct": 1.37,
+        "marginal_tax_rate_pct": us_tech_tax,
+        "beta": 1.65,
+        "rf_pct": 4.25,
+        "erp_pct": 4.23,
+        "credit_spread_pct": 0.92,
+    }
+    base_sc = {
+        "lifecycle_stage": "growth",
+        "horizon_years": 9,
+        "y1_rev_growth_pct": 28.0,
+        "y2_rev_growth_pct": 24.0,
+        "y3_rev_growth_pct": 20.0,
+        "target_ebit_margin_pct": 34.0,
+        "sales_to_capital": 3.0,
+        "terminal_growth_pct": 3.0,
+        "terminal_roic_pct": 15.0,
+    }
+    peer_res = dcf.compute_simple_dcf_model(today, {**base_sc, "terminal_tax_rate_pct": 18.5})
+    gov_credit_res = dcf.compute_simple_dcf_model(today, {**base_sc, "terminal_tax_rate_pct": 15.5})
+    statutory_res = dcf.compute_simple_dcf_model(today, {**base_sc, "terminal_tax_rate_pct": 25.0})
+
+    assert peer_res["terminal_row"]["tax_rate_pct"] == pytest.approx(18.5, abs=0.05)
+    assert gov_credit_res["terminal_row"]["tax_rate_pct"] == pytest.approx(15.5, abs=0.05)
+    assert statutory_res["terminal_row"]["tax_rate_pct"] == pytest.approx(25.0, abs=0.05)
+    # Durable government/R&D credits (15.5%) > Peer average (18.5%) > Full statutory (25.0%)
+    assert (
+        gov_credit_res["intrinsic_value"]
+        > peer_res["intrinsic_value"]
+        > statutory_res["intrinsic_value"]
+    )
+
+
 def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path):
     playwright_mod = pytest.importorskip("playwright.sync_api")
     market = MarketData.from_examples(EXAMPLES)
@@ -385,35 +758,46 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(report_path.resolve().as_uri())
 
-        # Open unified Company Analysis from 7-tile Hub -> click Intrinsic Value (DCF) split tile
+        # Open unified Stock Analysis from persistent sidebar -> click Intrinsic Value (DCF) split tile
         ca_tab = page.locator('.nav-cloud[data-target="analysis"]')
         ca_tab.click()
-        page.wait_for_timeout(480)
+        page.wait_for_timeout(320)
         assert page.locator("#analysis").is_visible()
-        ca_tab.hover()
-        preview = page.locator("#nav-hover-preview")
-        assert preview.is_visible()
-        assert "DCF" in preview.inner_text()
-        page.mouse.move(2, 2)
+        assert "DCF" in ca_tab.inner_text()
         page.locator("#ca-tile-dcf").click()
         page.wait_for_timeout(200)
         assert page.locator("#dcf").is_visible()
 
-        # Dual-Model Simple DCF: Football Field, Discrepancies, 2 Side-by-Side Model Columns, 2-Section Calculator
+        # Dual-Model Simple DCF: AI Lifecycle Strip, Football Field, Discrepancies, 2 Model Columns, Equation
         assert page.locator("#dcf-section-now").is_visible()
         assert page.locator("#dcf-section-forecast").is_visible()
         assert page.locator("#ca-company-banner .co-active-name").is_visible()
-        assert page.locator("#ca-dcf-date-pill").is_visible()
+        # No duplicate date pills or refresh button outside the opened analysis
+        assert page.locator("#ca-dcf-date-pill").count() == 0
+        assert page.locator("#ca-refresh-company-btn").count() == 0
+        assert page.locator("#dcf-saved-date-pill").is_visible()
         assert page.locator("#ca-company-strip .co-chip").count() >= 2
         assert page.locator("#dcf-save-btn").is_visible()
+        assert page.locator("#dcf-delete-btn").is_visible()
         assert page.locator("#dcf-hero-kpis .dcf-hero-card").count() == 4
         assert page.locator("#dcf-hero-kpis .dcf-hero-sub").count() == 0
         assert page.locator("#dcf-mc-svg").count() == 0
         assert page.locator("#dcf-wacc-formula").count() == 0
         assert page.locator("#dcf-methodology-drawer").count() == 0
         assert page.locator("#dcf-load-btn").count() == 0
+        assert page.locator("#dcf-lifecycle-bar").count() == 0
+        assert page.locator("#dcf-lifecycle-desc").count() == 0
+        assert page.locator("#dcf-wacc-strip").count() == 0
+        assert page.locator(".dcf-beta-fade-row").count() == 0
+        assert page.locator("#dcf-fcff-bar").count() == 0
 
-        # Football Field & 2 side-by-side independent model columns (Neon XHigh vs Opus 5.5 High)
+        # AI-Declared Lifecycle Stage & Model Agreement Strip + Big Visual Valuation Equation
+        assert page.locator("#dcf-ai-stage-bar").is_visible()
+        assert page.locator("#dcf-ai-stage-consensus").is_visible()
+        assert page.locator("#dcf-bridge-grid .dcf-eq-numerator").is_visible()
+        assert page.locator("#dcf-eq-share-result").is_visible()
+
+        # Football Field, 2 independent model columns, & Consensus Probability Verdict panel
         assert page.locator("#dcf-football-field").is_visible()
         assert page.locator(".dcf-ff-row").count() == 2
         cols = page.locator("[data-dcf-model-col]")
@@ -421,6 +805,10 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
         b0 = cols.nth(0).bounding_box()
         b1 = cols.nth(1).bounding_box()
         assert b0 and b1 and abs(b0["y"] - b1["y"]) < 5.0 and b1["x"] > b0["x"]
+        assert page.locator("#dcf-consensus-panel").is_visible()
+        assert page.locator("#dcf-consensus-verdict").is_visible()
+        assert page.locator("#dcf-consensus-expected").is_visible()
+        assert page.locator("[data-dcf-cons-sc]").count() == 3
         # 3x3 sensitivity matrices present in BOTH model columns + live calculator (>= 27 cells)
         assert page.locator(".dcf-sens-cell").count() >= 27
 
@@ -450,18 +838,35 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
         assert "Saved DCF snapshot" in page.locator("#dcf-status-bar").inner_text()
 
         # Changing Credit Rating updates Spread & WACC cleanly
-        wacc_before = float(page.locator("#dcf-out-wacc").inner_text().replace("%", "").strip())
+        wacc_before = float(page.locator("#dcf-out-wacc").inner_text().split("%")[0].strip())
         page.select_option("#dcf-rating", "BB")
         assert float(page.locator("#dcf-spread").input_value()) == pytest.approx(2.21, abs=0.02)
-        wacc_after = float(page.locator("#dcf-out-wacc").inner_text().replace("%", "").strip())
+        wacc_after = float(page.locator("#dcf-out-wacc").inner_text().split("%")[0].strip())
         assert wacc_after > wacc_before
 
-        # Higher Reinvestment Rate (% NOPAT) reduces FCFF and Intrinsic Value
-        page.fill("#dcf-reinv", "15")
-        iv_low_reinv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
-        page.fill("#dcf-reinv", "55")
-        iv_high_reinv = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
-        assert iv_high_reinv < iv_low_reinv
+        # Higher Sales / Capital ratio lowers reinvestment drag and increases Intrinsic Value
+        page.fill("#dcf-stc", "1.2")
+        iv_low_stc = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        page.fill("#dcf-stc", "4.5")
+        iv_high_stc = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        assert iv_high_stc > iv_low_stc
+
+        # Palantir-style low effective tax (1.37%) converges to Target Peer Tax (25%) at terminal year
+        page.fill("#dcf-tax-eff", "1.37")
+        page.fill("#dcf-tax-marg", "25")
+        term_tax_txt = (
+            page.locator("#dcf-cashflow-table tbody tr.dcf-terminal-row td").nth(5).inner_text()
+        )
+        assert "25.0%" in term_tax_txt
+
+        # Pre-profit negative EBIT margin + NOL carryforward shields early tax to 0.0%
+        page.fill("#dcf-margin-now", "-12")
+        page.fill("#dcf-target-margin", "20")
+        page.fill("#dcf-nol", "150")
+        y1_tax_txt = (
+            page.locator("#dcf-cashflow-table tbody tr").first.locator("td").nth(5).inner_text()
+        )
+        assert "0.0%" in y1_tax_txt
 
         # Apply Bearish vs Bullish scenarios from Model 0 -> Bull IV must strictly exceed Bear IV
         page.locator('[data-apply-model="0"][data-apply-sc="bear"]').click()
@@ -475,6 +880,20 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
         assert page.locator("#dcf-cashflow-table tbody tr").count() == 7
         page.fill("#dcf-horizon", "11")
         assert page.locator("#dcf-cashflow-table tbody tr").count() == 12
+
+        # Deleting DCF alone transitions into clean Empty State (zero fake numbers) while keeping Soft Analysis intact
+        page.locator("#dcf-delete-btn").click()
+        page.wait_for_timeout(150)
+        assert page.locator("#dcf-empty-state").is_visible()
+        assert page.locator("#dcf-content-body").is_hidden()
+        assert page.locator("#dcf-out-iv").count() == 0
+        assert "Not valued" in page.locator("#ca-tile-dcf-metric").inner_text()
+        assert "/ 25" in page.locator("#ca-tile-qual-metric").inner_text()
+        # Manual entry link restores calculator cleanly on user opt-in
+        page.locator("#dcf-empty-manual").click()
+        page.wait_for_timeout(120)
+        assert page.locator("#dcf-content-body").is_visible()
+        assert page.locator("#dcf-eq-share-result").is_visible()
 
         assert not errors, f"DCF tab JS errors: {errors}"
         browser.close()

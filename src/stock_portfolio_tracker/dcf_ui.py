@@ -514,8 +514,8 @@ DCF_CSS = """
   border: 1.5px solid var(--dc-border, var(--border));
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-start;
+  gap: 14px;
 }
 .dcf-card.is-now { --dc-border: #c7d2fe; background: linear-gradient(180deg, #f8faff 0%, #f4f7fd 100%); }
 .dcf-card.is-forecast { --dc-border: #a7f3d0; background: linear-gradient(180deg, #f4fdf9 0%, #f6faf8 100%); }
@@ -590,7 +590,8 @@ DCF_CSS = """
   color: #4338ca;
   margin-bottom: 9px;
 }
-.dcf-wacc-strip { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 2px; }
+.dcf-wacc-strip { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 4px; margin-top: auto; }
+#dcf-live-sens { margin-top: auto; }
 .dcf-mini-pill {
   display: inline-flex;
   align-items: center;
@@ -622,7 +623,7 @@ DCF_CSS = """
   color: #065f46;
 }
 
-/* Valuation Bridge & Cash Flow Table */
+/* Valuation Bridge -> Single Big Visual Equation */
 .dcf-viz-card {
   background: #ffffff;
   border: 1px solid var(--border);
@@ -636,34 +637,488 @@ DCF_CSS = """
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .dcf-viz-head h3 { margin: 0; font-size: 14.5px; font-weight: 800; color: #0f172a; }
-.dcf-bridge-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+.dcf-eq-stage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px 8px;
+  padding: 14px 14px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #f8fafd 0%, #ffffff 55%, #f0fdf9 100%);
+  border: 1.5px solid rgba(15, 23, 42, 0.08);
+}
+.dcf-eq-numerator {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1.5px dashed rgba(79, 70, 229, 0.26);
+  flex: 1 1 480px;
+}
+.dcf-eq-num-terms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.dcf-eq-num-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(15, 23, 42, 0.07);
+  font-size: 11.4px;
+  font-weight: 700;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-eq-num-sub strong { color: #0f172a; font-weight: 850; }
+.dcf-eq-term {
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: #f8fafd;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 96px;
+  text-align: center;
+}
+.dcf-eq-term.is-shares {
+  background: #ffffff;
+  border-color: rgba(79, 70, 229, 0.24);
+  padding: 10px 14px;
+  min-width: 112px;
+}
+.dcf-eq-k {
+  font-size: 10px;
+  font-weight: 800;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.dcf-eq-v {
+  font-size: 14.5px;
+  font-weight: 850;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dcf-eq-op {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 900;
+  color: #6366f1;
+  padding: 0 2px;
+  user-select: none;
+}
+.dcf-eq-op.is-big {
+  font-size: 26px;
+  color: #059669;
+  padding: 0 4px;
+}
+.dcf-eq-result {
+  position: relative;
+  overflow: hidden;
+  padding: 14px 22px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #ecfdf5 0%, #e0f2fe 56%, #eef2ff 100%);
+  border: 2px solid #10b981;
+  box-shadow: 0 14px 30px -14px rgba(5, 150, 105, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 210px;
+  text-align: center;
+}
+.dcf-eq-result.is-neg {
+  background: linear-gradient(135deg, #fff1f2 0%, #fef2f2 56%, #eef2ff 100%);
+  border-color: #f43f5e;
+  box-shadow: 0 14px 30px -14px rgba(225, 29, 72, 0.36);
+}
+.dcf-eq-res-lbl {
+  font-size: 10.5px;
+  font-weight: 850;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #047857;
+}
+.dcf-eq-result.is-neg .dcf-eq-res-lbl { color: #be123c; }
+.dcf-eq-res-val {
+  font-size: clamp(25px, 2.4vw, 32px);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  color: #064e3b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dcf-eq-result.is-neg .dcf-eq-res-val { color: #9f1239; }
+.dcf-eq-res-up {
+  font-size: 12px;
+  font-weight: 800;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(5, 150, 105, 0.14);
+  color: #047857;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-eq-result.is-neg .dcf-eq-res-up {
+  background: rgba(225, 29, 72, 0.14);
+  color: #be123c;
+}
+.dcf-terminal-row { background: #f0f4ff !important; font-weight: 750; }
+
+/* AI-Declared Lifecycle Stage & Model Agreement Strip */
+.dcf-ai-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #f8faff 0%, #f0fdf9 100%);
+  border: 1.5px solid rgba(5, 150, 105, 0.28);
+}
+.dcf-ai-stage-bar.is-disagreed {
+  background: linear-gradient(145deg, #fffbeb 0%, #fff1f2 100%);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.dcf-ai-stage-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dcf-ai-stage-k {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #475569;
+}
+.dcf-ai-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: linear-gradient(135deg, #4f46e5, #0284c7);
+}
+.dcf-ai-stage-pill.is-startup { background: linear-gradient(135deg, #db2777, #9333ea); }
+.dcf-ai-stage-pill.is-growth { background: linear-gradient(135deg, #4f46e5, #0284c7); }
+.dcf-ai-stage-pill.is-mature { background: linear-gradient(135deg, #059669, #0891b2); }
+.dcf-ai-stage-pill.is-decline { background: linear-gradient(135deg, #d97706, #e11d48); }
+.dcf-ai-stage-pill.is-neon { background: linear-gradient(135deg, #0284c7, #0891b2); }
+.dcf-ai-stage-pill.is-opus { background: linear-gradient(135deg, #7c3aed, #db2777); }
+.dcf-ai-stage-vs { font-size: 11.5px; font-weight: 800; color: #64748b; }
+.dcf-ai-stage-consensus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.8px;
+  font-weight: 800;
+}
+.dcf-ai-stage-consensus.is-agreed {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.dcf-ai-stage-consensus.is-disagreed {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+/* Clean Empty State for Unanalyzed Companies */
+.dcf-empty-state[hidden],
+.qual-date-pill[hidden],
+.ca-mon-btn[hidden],
+.qual-save-btn[hidden] {
+  display: none !important;
+}
+.dcf-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 44px 24px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, #f8fafd 0%, #ffffff 56%, #f0f9ff 100%);
+  border: 1.5px dashed rgba(79, 70, 229, 0.28);
+}
+.dcf-empty-state.is-qual {
+  background: linear-gradient(160deg, #fdf2f8 0%, #ffffff 56%, #f5f3ff 100%);
+  border-color: rgba(219, 39, 119, 0.28);
+}
+.dcf-empty-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(8, 145, 178, 0.14), rgba(79, 70, 229, 0.14));
+  color: #4f46e5;
+}
+.dcf-empty-state.is-qual .dcf-empty-icon {
+  background: linear-gradient(135deg, rgba(219, 39, 119, 0.14), rgba(124, 58, 237, 0.14));
+  color: #db2777;
+}
+.dcf-empty-icon svg { width: 26px; height: 26px; }
+.dcf-empty-state h3 {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 850;
+  color: #0f172a;
+}
+.dcf-empty-state p {
+  margin: 0;
+  max-width: 520px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #64748b;
+}
+.dcf-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.dcf-empty-manual-btn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #ffffff;
+  color: #475569;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-family: inherit;
+  font-size: 12.2px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.dcf-empty-manual-btn:hover { border-color: #4f46e5; color: #312e81; }
+
+.dcf-model-lc-pill {
+  font-size: 10.4px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #3730a3;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.dcf-model-lc-note {
+  font-size: 11.4px;
+  line-height: 1.4;
+  color: #475569;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+}
+.dcf-sc-prob {
+  font-size: 10.8px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+#dcf-cashflow-table td.dcf-tax-climb { color: #0284c7; font-weight: 750; }
+#dcf-cashflow-table td.dcf-tax-shield { color: #059669; font-weight: 750; }
+
+/* Dual-AI Consensus Averages & Probability Verdict Panel */
+.dcf-consensus-card {
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  background: linear-gradient(155deg, #f8faff 0%, #ffffff 55%, #f3fdf9 100%);
+  border: 1.5px solid rgba(79, 70, 229, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.dcf-cons-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.dcf-cons-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
-.dcf-bridge-step {
-  padding: 11px 12px;
+.dcf-cons-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 850;
+  color: #0f172a;
+}
+.dcf-cons-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.6px;
+  font-weight: 800;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+.dcf-cons-verdict-badge.is-bear { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
+.dcf-cons-verdict-badge.is-neutral { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+.dcf-cons-verdict-badge.is-bull { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.dcf-cons-expected {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 13px;
   border-radius: 12px;
-  background: #f8fafd;
-  border: 1px solid var(--border);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+}
+.dcf-cons-exp-lbl {
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.dcf-cons-exp-val {
+  font-size: 16px;
+  font-weight: 900;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-cons-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.dcf-cons-sc-card {
+  background: #ffffff;
+  border: 1.5px solid rgba(15, 23, 42, 0.09);
+  border-radius: 13px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.dcf-cons-sc-card.is-top-prob {
+  border-color: #4f46e5;
+  box-shadow: 0 8px 20px -14px rgba(79, 70, 229, 0.45);
+}
+.dcf-cons-sc-card.is-top-prob.is-bull { border-color: #059669; box-shadow: 0 8px 20px -14px rgba(5, 150, 105, 0.4); }
+.dcf-cons-sc-card.is-top-prob.is-bear { border-color: #e11d48; box-shadow: 0 8px 20px -14px rgba(225, 29, 72, 0.4); }
+.dcf-cons-sc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dcf-cons-sc-prob {
+  font-size: 13px;
+  font-weight: 850;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-cons-sc-iv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.dcf-cons-sc-iv {
+  font-size: 19px;
+  font-weight: 900;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-cons-prob-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.dcf-cons-prob-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4f46e5, #06b6d4);
+}
+.dcf-cons-sc-card.is-bear .dcf-cons-prob-fill { background: linear-gradient(90deg, #f43f5e, #fb7185); }
+.dcf-cons-sc-card.is-bull .dcf-cons-prob-fill { background: linear-gradient(90deg, #059669, #10b981); }
+.dcf-cons-sc-split {
+  font-size: 11.4px;
+  font-weight: 600;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.dcf-cons-reasons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.dcf-cons-reason-box {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 11px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.dcf-bridge-step.is-eq {
-  background: linear-gradient(135deg, #ecfdf5 0%, #eef2ff 100%);
-  border-color: #6ee7b7;
+.dcf-cons-reason-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.6px;
+  font-weight: 800;
+  color: #1e293b;
 }
-.dcf-bridge-k { font-size: 10.6px; font-weight: 750; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }
-.dcf-bridge-v { font-size: 15px; font-weight: 850; color: #0f172a; }
-.dcf-bridge-step.is-eq .dcf-bridge-v { color: #065f46; }
-.dcf-terminal-row { background: #f0f4ff !important; font-weight: 750; }
+.dcf-cons-reason-txt {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #475569;
+}
 
 @media (max-width: 1180px) {
-  .dcf-models-grid, .dcf-two-col { grid-template-columns: 1fr; }
+  .dcf-models-grid, .dcf-two-col, .dcf-cons-grid, .dcf-cons-reasons { grid-template-columns: 1fr; }
   .dcf-hero-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dcf-bridge-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dcf-ff-row { grid-template-columns: 1fr; gap: 5px; }
@@ -703,6 +1158,7 @@ def render_dcf_section_html(dcf_catalog: dict[str, Any], *, language: str = "en"
         else "DCF Audit: Gemini 4 Neon XHigh + Opus 5.5"
     )
     save_lbl = "Zapisz DCF" if is_pl else "Save DCF"
+    del_lbl = "Usuń DCF" if is_pl else "Delete DCF"
 
     return (
         "<div id='dcf' class='ca-subpanel' hidden>"
@@ -710,80 +1166,87 @@ def render_dcf_section_html(dcf_catalog: dict[str, Any], *, language: str = "en"
         "<div class='dcf-topbar'>"
         "<div class='dcf-topbar-left'>"
         f"<span class='dcf-badge'>{html_lib.escape(badge_lbl)}</span>"
+        "<span class='qual-date-pill' id='dcf-saved-date-pill' hidden></span>"
         "</div>"
         "<div class='dcf-topbar-right'>"
         f"<button type='button' id='dcf-ai-btn' class='dcf-ai-btn'>{html_lib.escape(ai_lbl)}</button>"
         f"<button type='button' id='dcf-save-btn' class='qual-save-btn'>{html_lib.escape(save_lbl)}</button>"
+        f"<button type='button' id='dcf-delete-btn' class='ca-mon-btn is-del' hidden>{html_lib.escape(del_lbl)}</button>"
         "</div>"
         "</div>"
         "<div id='dcf-status-bar' class='dcf-status-bar' role='status' aria-live='polite'></div>"
+        "<div id='dcf-empty-state' class='dcf-empty-state' hidden></div>"
+        "<div id='dcf-content-body'>"
         "<div id='dcf-hero-kpis' class='dcf-hero-grid'></div>"
-        # Dual-Model AI Comparison: Football Field + Today's Discrepancies + 2 Model Columns
+        # Dual-Model AI Comparison: AI Lifecycle Declaration + Football Field + Discrepancies + 2 Models + Consensus Verdict
         "<div id='dcf-dual-wrap'></div>"
-        # 2 Clear Interactive Sections: Today's Data | Forecasts
+        # 2 Clear Interactive Sections: Baseline Inputs | Forecast Assumptions
         "<div class='dcf-two-col'>"
-        # Section 1: Today's Data
+        # Section 1: Baseline Inputs
         "<div class='dcf-card is-now' id='dcf-section-now'>"
         "<div class='dcf-card-head'>"
-        f"<h3>{html_lib.escape('1. Dane z dzisiaj (to, co wiemy teraz)' if is_pl else '1. Today’s Data (Known Now)')}</h3>"
+        f"<h3>{html_lib.escape('Dane bazowe' if is_pl else 'Baseline Inputs')}</h3>"
         "<span class='dcf-card-tag' id='dcf-ccy-tag'>USD · M</span>"
         "</div>"
         "<div class='dcf-fields'>"
         f"<div class='dcf-field'><label for='dcf-price'>{'Cena bieżąca' if is_pl else 'Current Price'}</label><input type='number' step='0.01' id='dcf-price'></div>"
-        f"<div class='dcf-field'><label for='dcf-mcap'>{'Kapitalizacja E (M)' if is_pl else 'Market Cap E (M)'}</label><input type='number' step='10' id='dcf-mcap'></div>"
-        f"<div class='dcf-field'><label for='dcf-debt'>{'Dług spółki D (M)' if is_pl else 'Total Debt D (M)'}</label><input type='number' step='10' id='dcf-debt'></div>"
+        f"<div class='dcf-field'><label for='dcf-mcap'>{'Kapitalizacja (M)' if is_pl else 'Market Cap (M)'}</label><input type='number' step='10' id='dcf-mcap'></div>"
+        f"<div class='dcf-field'><label for='dcf-debt'>{'Dług (M)' if is_pl else 'Total Debt (M)'}</label><input type='number' step='10' id='dcf-debt'></div>"
         f"<div class='dcf-field'><label for='dcf-cash'>{'Gotówka (M)' if is_pl else 'Cash (M)'}</label><input type='number' step='10' id='dcf-cash'></div>"
-        f"<div class='dcf-field'><label for='dcf-ebit'>{'Dzisiejszy EBIT (M)' if is_pl else 'Current EBIT (M)'}</label><input type='number' step='10' id='dcf-ebit'></div>"
-        f"<div class='dcf-field'><label for='dcf-tax-eff'>{'Efektywny podatek %' if is_pl else 'Effective Tax %'}</label><input type='number' step='0.5' id='dcf-tax-eff'></div>"
+        f"<div class='dcf-field'><label for='dcf-rev'>{'Przychody TTM (M)' if is_pl else 'Revenue TTM (M)'}</label><input type='number' step='10' id='dcf-rev'></div>"
+        f"<div class='dcf-field'><label for='dcf-margin-now'>{'Marża EBIT %' if is_pl else 'EBIT Margin %'}</label><input type='number' step='0.5' id='dcf-margin-now'></div>"
+        f"<div class='dcf-field'><label for='dcf-tax-eff'>{'Podatek efektywny %' if is_pl else 'Effective Tax %'}</label><input type='number' step='0.1' id='dcf-tax-eff'></div>"
+        f"<div class='dcf-field'><label for='dcf-tax-marg'>{'Podatek docelowy (peers) %' if is_pl else 'Target Tax (Peers) %'}</label><input type='number' step='0.5' id='dcf-tax-marg'></div>"
+        f"<div class='dcf-field'><label for='dcf-nol'>{'Strata NOL (M)' if is_pl else 'NOL Carryforward (M)'}</label><input type='number' step='10' min='0' id='dcf-nol'></div>"
         "</div>"
         "<div class='dcf-subbox'>"
-        f"<div class='dcf-subbox-title'><span>{'Parametry WACC (Damodaran + rynek)' if is_pl else 'WACC Inputs (Damodaran + Market)'}</span></div>"
+        f"<div class='dcf-subbox-title'><span>{'WACC i struktura kapitału' if is_pl else 'WACC & Capital Structure'}</span></div>"
         "<div class='dcf-fields'>"
         "<div class='dcf-field'><label for='dcf-beta'>Levered Beta</label><input type='number' step='0.05' id='dcf-beta'></div>"
         "<div class='dcf-field'><label for='dcf-rf'>Risk-Free Rf %</label><input type='number' step='0.05' id='dcf-rf'></div>"
-        "<div class='dcf-field'><label for='dcf-erp'>ERP Damodaran %</label><input type='number' step='0.05' id='dcf-erp'></div>"
+        "<div class='dcf-field'><label for='dcf-erp'>ERP %</label><input type='number' step='0.05' id='dcf-erp'></div>"
         f"<div class='dcf-field'><label for='dcf-rating'>{'Rating długu' if is_pl else 'Credit Rating'}</label><select id='dcf-rating'>{rating_options}</select></div>"
-        f"<div class='dcf-field'><label for='dcf-spread'>{'Spread długu %' if is_pl else 'Credit Spread %'}</label><input type='number' step='0.05' id='dcf-spread'></div>"
+        f"<div class='dcf-field'><label for='dcf-spread'>{'Spread %' if is_pl else 'Credit Spread %'}</label><input type='number' step='0.05' id='dcf-spread'></div>"
         f"<div class='dcf-field'><label for='dcf-kd-view'>{'Koszt długu Kd %' if is_pl else 'Cost of Debt Kd %'}</label><input type='number' step='0.05' id='dcf-kd-view' readonly></div>"
         "</div>"
         "</div>"
-        "<div id='dcf-wacc-strip' class='dcf-wacc-strip'></div>"
         "</div>"
-        # Section 2: Forecasts (Free Terminal Year 3..15 + Live 3x3 Sensitivity)
+        # Section 2: Forecast Assumptions
         "<div class='dcf-card is-forecast' id='dcf-section-forecast'>"
         "<div class='dcf-card-head'>"
-        f"<h3>{html_lib.escape('2. Prognozy (założenia na przyszłość)' if is_pl else '2. Forecasts (Future Assumptions)')}</h3>"
-        f"<span class='dcf-card-tag'>{'FCFF z NOPAT' if is_pl else 'FCFF from NOPAT'}</span>"
+        f"<h3>{html_lib.escape('Założenia prognozy' if is_pl else 'Forecast Assumptions')}</h3>"
         "</div>"
         "<div class='dcf-fields cols-2'>"
-        f"<div class='dcf-field'><label for='dcf-horizon'><span>{'Rok terminalny (lata)' if is_pl else 'Terminal Year (years)'}</span><span class='dcf-field-hint'>3–15</span></label><input type='number' step='1' min='3' max='15' id='dcf-horizon'></div>"
+        f"<div class='dcf-field'><label for='dcf-horizon'>{'Rok terminalny (lata)' if is_pl else 'Terminal Year (years)'}</label><input type='number' step='1' min='3' max='15' id='dcf-horizon'></div>"
         f"<div class='dcf-field'><label for='dcf-term-g'>{'Wzrost wieczysty g (%)' if is_pl else 'Terminal Growth g (%)'}</label><input type='number' step='0.1' id='dcf-term-g'></div>"
-        f"<div class='dcf-field'><label for='dcf-y1-g'>{'Wzrost EBIT — Rok 1 (%)' if is_pl else 'EBIT Growth — Year 1 (%)'}</label><input type='number' step='0.5' id='dcf-y1-g'></div>"
-        f"<div class='dcf-field'><label for='dcf-y2-g'>{'Wzrost EBIT — Rok 2 (%)' if is_pl else 'EBIT Growth — Year 2 (%)'}</label><input type='number' step='0.5' id='dcf-y2-g'></div>"
-        f"<div class='dcf-field'><label for='dcf-y3-g'>{'Wzrost EBIT — Lata 3–N (%)' if is_pl else 'EBIT Growth — Years 3–N (%)'}</label><input type='number' step='0.5' id='dcf-y3-g'></div>"
-        f"<div class='dcf-field'><label for='dcf-reinv'><span>{'Reinwestycje (% NOPAT)' if is_pl else 'Reinvestment (% NOPAT)'}</span><span class='dcf-field-hint' id='dcf-reinv-hist'></span></label><input type='number' step='1' min='0' max='95' id='dcf-reinv'></div>"
+        f"<div class='dcf-field'><label for='dcf-y1-g'>{'Wzrost przych. R1 (%)' if is_pl else 'Revenue Growth Y1 (%)'}</label><input type='number' step='0.5' id='dcf-y1-g'></div>"
+        f"<div class='dcf-field'><label for='dcf-y2-g'>{'Wzrost przych. R2 (%)' if is_pl else 'Revenue Growth Y2 (%)'}</label><input type='number' step='0.5' id='dcf-y2-g'></div>"
+        f"<div class='dcf-field'><label for='dcf-y3-g'>{'Wzrost przych. R3 (%)' if is_pl else 'Revenue Growth Y3 (%)'}</label><input type='number' step='0.5' id='dcf-y3-g'></div>"
+        f"<div class='dcf-field'><label for='dcf-target-margin'>{'Docelowa marża EBIT (%)' if is_pl else 'Target EBIT Margin (%)'}</label><input type='number' step='0.5' id='dcf-target-margin'></div>"
+        f"<div class='dcf-field'><label for='dcf-stc'>{'Sales / Capital' if is_pl else 'Sales / Capital'}</label><input type='number' step='0.1' min='0.35' max='10' id='dcf-stc'></div>"
+        f"<div class='dcf-field'><label for='dcf-term-roic'>{'Terminalny ROIC (%)' if is_pl else 'Terminal ROIC (%)'}</label><input type='number' step='0.5' min='3' max='50' id='dcf-term-roic'></div>"
         "</div>"
-        "<div id='dcf-fcff-bar' class='dcf-fcff-bar'></div>"
         "<div id='dcf-live-sens'></div>"
         "</div>"
         "</div>"
-        # Valuation Bridge
+        # Valuation Bridge -> Single Big Equation
         "<div class='dcf-viz-card'>"
         "<div class='dcf-viz-head'>"
-        f"<h3>{html_lib.escape('Przejście z Enterprise Value do wartości 1 akcji' if is_pl else 'Valuation Bridge: Enterprise Value to Per-Share Value')}</h3>"
+        f"<h3>{html_lib.escape('Wartość przedsiębiorstwa i akcji' if is_pl else 'Enterprise to Per-Share Value')}</h3>"
         "</div>"
-        "<div id='dcf-bridge-grid' class='dcf-bridge-grid'></div>"
+        "<div id='dcf-bridge-grid' class='dcf-eq-stage'></div>"
         "</div>"
-        # Step-by-Step FCFF Table
+        # FCFF Projection Table
         "<div class='dcf-viz-card' style='margin-bottom:0;'>"
         "<div class='dcf-viz-head'>"
-        f"<h3>{html_lib.escape('Tabela przepływów FCFF (krok po kroku)' if is_pl else 'Step-by-Step FCFF Projection Table')}</h3>"
+        f"<h3>{html_lib.escape('Projekcja FCFF' if is_pl else 'FCFF Projection')}</h3>"
         "</div>"
         "<div class='table-wrap' data-no-collapse='1'>"
         "<table class='data' id='dcf-cashflow-table'>"
-        f"<thead><tr><th>{'Rok' if is_pl else 'Year'}</th><th>{'Wzrost' if is_pl else 'Growth'}</th><th>EBIT</th><th>{'Podatek' if is_pl else 'Tax'}</th><th>NOPAT</th><th>{'Reinwestycje' if is_pl else 'Reinvestment'}</th><th>FCFF</th><th>{'Dyskonto' if is_pl else 'Discount'}</th><th>PV(FCFF)</th></tr></thead>"
+        f"<thead><tr><th>{'Rok' if is_pl else 'Year'}</th><th>{'Przychody' if is_pl else 'Revenue'}</th><th>{'Wzrost' if is_pl else 'Growth'}</th><th>{'Marża EBIT' if is_pl else 'EBIT %'}</th><th>EBIT</th><th>{'Podatek %' if is_pl else 'Tax %'}</th><th>NOPAT</th><th>{'Reinwestycje' if is_pl else 'Reinv.'}</th><th>FCFF</th><th>WACC</th><th>PV(FCFF)</th></tr></thead>"
         "<tbody></tbody>"
         "</table>"
+        "</div>"
         "</div>"
         "</div>"
         "</div>"
@@ -819,24 +1282,35 @@ DCF_SCRIPT = r"""
       const addBtn = document.getElementById('dcf-add-btn');
       const aiBtn = document.getElementById('dcf-ai-btn');
       const saveBtn = document.getElementById('dcf-save-btn');
+      const deleteBtn = document.getElementById('dcf-delete-btn');
       const statusBar = document.getElementById('dcf-status-bar');
+      const savedDatePill = document.getElementById('dcf-saved-date-pill');
+      const contentBody = document.getElementById('dcf-content-body');
+      const emptyStateEl = document.getElementById('dcf-empty-state');
       const heroWrap = document.getElementById('dcf-hero-kpis');
       const dualWrap = document.getElementById('dcf-dual-wrap');
       const ccyTag = document.getElementById('dcf-ccy-tag');
-      const waccStrip = document.getElementById('dcf-wacc-strip');
-      const fcffBar = document.getElementById('dcf-fcff-bar');
       const liveSensWrap = document.getElementById('dcf-live-sens');
-      const reinvHistEl = document.getElementById('dcf-reinv-hist');
       const bridgeGrid = document.getElementById('dcf-bridge-grid');
       const cfBody = document.querySelector('#dcf-cashflow-table tbody');
+
+      const LIFECYCLE_META = DCF_DATA.lifecycle_stages || {
+        startup: { en: 'Startup', pl: 'Startup', default_horizon: 10, margin_conv_ratio: 0.75, fade_beta: true, target_beta: 1.10, target_spread_pct: 1.21, target_debt_weight_pct: 15.0, roic_spread_pct: 1.5 },
+        growth: { en: 'Growth', pl: 'Growth', default_horizon: 8, margin_conv_ratio: 0.65, fade_beta: true, target_beta: 1.05, target_spread_pct: 0.92, target_debt_weight_pct: 12.0, roic_spread_pct: 3.0 },
+        mature: { en: 'Mature', pl: 'Mature', default_horizon: 6, margin_conv_ratio: 0.50, fade_beta: false, target_beta: 1.00, target_spread_pct: 0.92, target_debt_weight_pct: 0.0, roic_spread_pct: 2.5 },
+        decline: { en: 'Decline', pl: 'Decline', default_horizon: 4, margin_conv_ratio: 0.50, fade_beta: false, target_beta: 1.00, target_spread_pct: 1.47, target_debt_weight_pct: 0.0, roic_spread_pct: 0.0 }
+      };
 
       const F = {
         price: document.getElementById('dcf-price'),
         mcap: document.getElementById('dcf-mcap'),
         debt: document.getElementById('dcf-debt'),
         cash: document.getElementById('dcf-cash'),
-        ebit: document.getElementById('dcf-ebit'),
+        rev: document.getElementById('dcf-rev'),
+        margin_now: document.getElementById('dcf-margin-now'),
         tax_eff: document.getElementById('dcf-tax-eff'),
+        tax_marg: document.getElementById('dcf-tax-marg'),
+        nol: document.getElementById('dcf-nol'),
         beta: document.getElementById('dcf-beta'),
         rf: document.getElementById('dcf-rf'),
         erp: document.getElementById('dcf-erp'),
@@ -847,7 +1321,9 @@ DCF_SCRIPT = r"""
         y1_g: document.getElementById('dcf-y1-g'),
         y2_g: document.getElementById('dcf-y2-g'),
         y3_g: document.getElementById('dcf-y3-g'),
-        reinv: document.getElementById('dcf-reinv'),
+        target_margin: document.getElementById('dcf-target-margin'),
+        stc: document.getElementById('dcf-stc'),
+        term_roic: document.getElementById('dcf-term-roic'),
         term_g: document.getElementById('dcf-term-g'),
       };
 
@@ -856,14 +1332,17 @@ DCF_SCRIPT = r"""
         market_cap_m: 'mcap',
         total_debt_m: 'debt',
         cash_m: 'cash',
-        ebit_ttm_m: 'ebit',
+        revenue_ttm_m: 'rev',
+        ebit_margin_ttm_pct: 'margin_now',
         effective_tax_rate_pct: 'tax_eff',
+        marginal_tax_rate_pct: 'tax_marg',
+        nol_carryforward_m: 'nol',
         beta: 'beta',
         rf_pct: 'rf',
         erp_pct: 'erp',
         credit_rating: 'rating',
         credit_spread_pct: 'spread',
-        reinvestment_rate_pct: 'reinv',
+        sales_to_capital: 'stc',
       };
 
       let activeSymbol = String(DCF_DATA.default_symbol || orderedSymbols[0] || '').toUpperCase();
@@ -872,9 +1351,102 @@ DCF_SCRIPT = r"""
       let activeDomain = '';
       let activeSector = 'Technology';
       let activeCountry = 'US';
+      let activeLifecycle = 'mature';
+      let activeFadeWacc = false;
+      let activeTermBeta = 1.05;
+      let activeTermSpread = 0.92;
+      let activeTermDw = 0.0;
       let activeDualData = null;
+      let manualEntryOpen = false;
       let lastComputedVal = null;
       let savedDcfArchive = Array.isArray(DCF_DATA.saved_archive) ? DCF_DATA.saved_archive.slice() : [];
+
+      function hasSavedDcf(sc) {
+        if (!sc || typeof sc !== 'object') return false;
+        if (Array.isArray(sc.models) && sc.models.length > 0) return true;
+        if (sc.manual_snapshot && sc.manual_snapshot.valuation) return true;
+        return false;
+      }
+
+      function normalizeStage(s) {
+        const v = String(s || '').toLowerCase().trim();
+        if (LIFECYCLE_META[v]) return v;
+        if (v.indexOf('start') !== -1 || v.indexOf('early') !== -1) return 'startup';
+        if (v.indexOf('grow') !== -1 || v.indexOf('wzrost') !== -1) return 'growth';
+        if (v.indexOf('declin') !== -1 || v.indexOf('schy') !== -1) return 'decline';
+        return 'mature';
+      }
+
+      function setLifecycleStage(stage, applyDefaults) {
+        activeLifecycle = normalizeStage(stage);
+        const meta = LIFECYCLE_META[activeLifecycle] || LIFECYCLE_META.mature;
+        if (applyDefaults) {
+          const curBeta = numVal(F.beta, 1.05);
+          const curSpread = numVal(F.spread, 1.07);
+          const curE = Math.max(0.01, numVal(F.mcap, 10000));
+          const curD = Math.max(0, numVal(F.debt, 0));
+          const curDw = (curD / (curE + curD)) * 100;
+          const doFade = Boolean(meta.fade_beta);
+          activeFadeWacc = doFade;
+          activeTermBeta = doFade ? Math.min(curBeta, Number(meta.target_beta || 1.05)) : curBeta;
+          activeTermSpread = doFade ? Math.min(curSpread, Number(meta.target_spread_pct || 0.92)) : curSpread;
+          activeTermDw = doFade ? Math.min(45, Math.max(curDw, Number(meta.target_debt_weight_pct || 12))) : curDw;
+          if (activeLifecycle === 'decline' && F.term_g && numVal(F.term_g, 2.5) > 1.5) F.term_g.value = '1.00';
+        }
+      }
+
+      function syncDcfVisibility() {
+        const isPl = REPORT_LANG === 'pl';
+        const hasAnalysis = hasSavedDcf(activeDualData);
+        const showContent = hasAnalysis || manualEntryOpen;
+        if (contentBody) contentBody.hidden = !showContent;
+        if (emptyStateEl) emptyStateEl.hidden = showContent;
+        if (saveBtn) saveBtn.hidden = !showContent;
+        if (deleteBtn) deleteBtn.hidden = !hasAnalysis;
+        if (savedDatePill) {
+          const stamp = (activeDualData && activeDualData.saved_at) || '';
+          if (hasAnalysis && stamp) {
+            savedDatePill.textContent = (isPl ? 'Zapisano: ' : 'Saved: ') + stamp;
+            savedDatePill.hidden = false;
+          } else {
+            savedDatePill.textContent = '';
+            savedDatePill.hidden = true;
+          }
+        }
+        if (!showContent) {
+          lastComputedVal = null;
+          if (heroWrap) heroWrap.innerHTML = '';
+          if (dualWrap) dualWrap.innerHTML = '';
+          if (liveSensWrap) liveSensWrap.innerHTML = '';
+          if (bridgeGrid) bridgeGrid.innerHTML = '';
+          if (cfBody) cfBody.innerHTML = '';
+          if (emptyStateEl) {
+            const dispName = activeCompanyName || activeSymbol;
+            emptyStateEl.innerHTML =
+              '<div class="dcf-empty-icon">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+                  '<path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>' +
+                '</svg>' +
+              '</div>' +
+              '<h3>' + escHtml(isPl ? ('Brak wyceny DCF dla ' + dispName) : ('No DCF valuation for ' + dispName)) + '</h3>' +
+              '<p>' + escHtml(isPl ? 'Dla tej spółki nie przeprowadzono jeszcze analizy DCF. Uruchom audyt Dual-AI, aby oba modele niezależnie oceniły fazę cyklu życia, dane bazowe i wyznaczyły wartość wewnętrzną.' : 'No DCF valuation has been run for this company yet. Run the Dual-AI audit so both models independently determine the lifecycle stage, baseline data, and intrinsic value.') + '</p>' +
+              '<div class="dcf-empty-actions">' +
+                '<button type="button" class="dcf-ai-btn" id="dcf-empty-run-ai">' + escHtml(isPl ? 'Uruchom audyt DCF (Neon XHigh + Opus 5.5)' : 'Run DCF Audit (Neon XHigh + Opus 5.5)') + '</button>' +
+                '<button type="button" class="dcf-empty-manual-btn" id="dcf-empty-manual">' + escHtml(isPl ? 'Wprowadź dane ręcznie' : 'Enter inputs manually') + '</button>' +
+              '</div>';
+            const runBtn = document.getElementById('dcf-empty-run-ai');
+            if (runBtn && aiBtn) runBtn.addEventListener('click', function() { aiBtn.click(); });
+            const manBtn = document.getElementById('dcf-empty-manual');
+            if (manBtn) {
+              manBtn.addEventListener('click', function() {
+                manualEntryOpen = true;
+                syncDcfVisibility();
+                renderAll();
+              });
+            }
+          }
+        }
+      }
 
       function upsertLocalDcfArchive(entry) {
         if (!entry || !entry.symbol) return;
@@ -901,8 +1473,11 @@ DCF_SCRIPT = r"""
         if (val == null) return '—';
         if (unit === 'M') return fmtNum(Number(val), 1) + ' M';
         if (unit === '%') return Number(val).toFixed(2) + '%';
+        if (unit === 'x') return Number(val).toFixed(2) + 'x';
         if (typeof val === 'number') return Number(val).toFixed(2);
-        return String(val);
+        const s = String(val);
+        if (LIFECYCLE_META[s]) return REPORT_LANG === 'pl' ? (LIFECYCLE_META[s].pl || s) : (LIFECYCLE_META[s].en || s);
+        return s;
       }
 
       function sensClass(upPct) {
@@ -987,18 +1562,27 @@ DCF_SCRIPT = r"""
 
       function applyTodayDataObject(td) {
         if (!td || typeof td !== 'object') return;
+        if (td.lifecycle_stage) setLifecycleStage(td.lifecycle_stage, false);
         if (td.current_price != null && F.price) F.price.value = Number(td.current_price).toFixed(2);
         if (td.market_cap_m != null && F.mcap) F.mcap.value = Number(td.market_cap_m).toFixed(1);
         if (td.total_debt_m != null && F.debt) F.debt.value = Number(td.total_debt_m).toFixed(1);
         if (td.cash_m != null && F.cash) F.cash.value = Number(td.cash_m).toFixed(1);
-        if (td.ebit_ttm_m != null && F.ebit) F.ebit.value = Number(td.ebit_ttm_m).toFixed(1);
-        if (td.effective_tax_rate_pct != null && F.tax_eff) F.tax_eff.value = Number(td.effective_tax_rate_pct).toFixed(1);
+        if (td.revenue_ttm_m != null && F.rev) F.rev.value = Number(td.revenue_ttm_m).toFixed(1);
+        if (td.ebit_margin_ttm_pct != null && F.margin_now) {
+          F.margin_now.value = Number(td.ebit_margin_ttm_pct).toFixed(2);
+        } else if (td.ebit_ttm_m != null && F.margin_now) {
+          const curRev = Math.max(1, numVal(F.rev, 1000));
+          F.margin_now.value = ((Number(td.ebit_ttm_m) / curRev) * 100).toFixed(2);
+        }
+        if (td.effective_tax_rate_pct != null && F.tax_eff) F.tax_eff.value = Number(td.effective_tax_rate_pct).toFixed(2);
+        if (td.marginal_tax_rate_pct != null && F.tax_marg) F.tax_marg.value = Number(td.marginal_tax_rate_pct).toFixed(1);
+        if (td.nol_carryforward_m != null && F.nol) F.nol.value = Number(td.nol_carryforward_m).toFixed(1);
         if (td.beta != null && F.beta) F.beta.value = Number(td.beta).toFixed(2);
         if (td.rf_pct != null && F.rf) F.rf.value = Number(td.rf_pct).toFixed(2);
         if (td.erp_pct != null && F.erp) F.erp.value = Number(td.erp_pct).toFixed(2);
         if (td.credit_rating && F.rating && ratingMap.has(String(td.credit_rating))) F.rating.value = String(td.credit_rating);
         if (td.credit_spread_pct != null && F.spread) F.spread.value = Number(td.credit_spread_pct).toFixed(2);
-        if (td.reinvestment_rate_pct != null && F.reinv) F.reinv.value = Number(td.reinvestment_rate_pct).toFixed(1);
+        if (td.sales_to_capital != null && F.stc) F.stc.value = Number(td.sales_to_capital).toFixed(2);
       }
 
       function readSimpleInputs() {
@@ -1007,26 +1591,42 @@ DCF_SCRIPT = r"""
         const shares = mcap / price;
         const debt = Math.max(0, numVal(F.debt, 0));
         const cash = Math.max(0, numVal(F.cash, 0));
-        const ebit = numVal(F.ebit, 500);
-        const tax = Math.max(0, Math.min(60, numVal(F.tax_eff, 19)));
-        const beta = Math.max(0.1, numVal(F.beta, 1.05));
+        const rev = Math.max(1, numVal(F.rev, 1000));
+        const marginNow = Math.max(-80, Math.min(80, numVal(F.margin_now, 20)));
+        const ebit = rev * marginNow / 100;
+        const taxEff = Math.max(0, Math.min(60, numVal(F.tax_eff, 19)));
+        const taxMarg = Math.max(5, Math.min(60, numVal(F.tax_marg, 25)));
+        const nol = Math.max(0, numVal(F.nol, 0));
+        const beta = Math.max(0.25, numVal(F.beta, 1.05));
         const rf = numVal(F.rf, 4.25);
         const erp = numVal(F.erp, Number(DCF_DATA.us_implied_erp || 4.23));
         const spread = Math.max(0, numVal(F.spread, 1.07));
         const horizon = Math.max(3, Math.min(15, Math.round(numVal(F.horizon, 6))));
+        const stc = Math.max(0.35, Math.min(10, numVal(F.stc, 2.2)));
+        const termRoic = Math.max(2, Math.min(60, numVal(F.term_roic, 12)));
+        const fadeBeta = Boolean(activeFadeWacc);
+        const curDwPct = (mcap + debt) > 0 ? (debt / (mcap + debt)) * 100 : 0;
+        const termBeta = Math.max(0.5, Math.min(2.0, Number.isFinite(activeTermBeta) ? activeTermBeta : Math.min(beta, 1.05)));
+        const termSpread = Math.max(0.0, Math.min(15.0, Number.isFinite(activeTermSpread) ? activeTermSpread : Math.min(spread, 0.92)));
+        const termDw = Math.max(0.0, Math.min(60.0, Number.isFinite(activeTermDw) ? activeTermDw : (fadeBeta ? Math.min(45, Math.max(curDwPct, 12)) : curDwPct)));
         return {
           symbol: activeSymbol,
           company_name: activeCompanyName,
           currency: activeCurrency,
           country_code: activeCountry,
           sector: activeSector,
+          lifecycle_stage: activeLifecycle,
           current_price: price,
           market_cap_m: mcap,
           diluted_shares_m: shares,
           total_debt_m: debt,
           cash_m: cash,
+          revenue_ttm_m: rev,
+          ebit_margin_ttm_pct: marginNow,
           ebit_ttm_m: ebit,
-          effective_tax_rate_pct: tax,
+          effective_tax_rate_pct: taxEff,
+          marginal_tax_rate_pct: taxMarg,
+          nol_carryforward_m: nol,
           beta: beta,
           rf_pct: rf,
           erp_pct: erp,
@@ -1037,58 +1637,173 @@ DCF_SCRIPT = r"""
           y1_g: numVal(F.y1_g, 10),
           y2_g: numVal(F.y2_g, 8),
           y3_g: numVal(F.y3_g, 6),
-          reinv_pct: Math.max(0, Math.min(95, numVal(F.reinv, 25))),
+          target_ebit_margin_pct: Math.max(-20, Math.min(75, numVal(F.target_margin, marginNow))),
+          sales_to_capital: stc,
+          terminal_roic_pct: termRoic,
           term_g: numVal(F.term_g, 2.5),
+          fade_beta: fadeBeta,
+          fade_wacc: fadeBeta,
+          terminal_beta: termBeta,
+          terminal_spread_pct: termSpread,
+          terminal_debt_weight_pct: termDw,
         };
       }
 
+      function taxHoldYears(stage, n) {
+        if (stage === 'startup' || stage === 'growth') {
+          if (n <= 4) return 1;
+          if (n <= 6) return 2;
+          if (n <= 9) return 3;
+          return Math.min(n - 2, 4);
+        }
+        return 1;
+      }
+
       function computeSimpleDcf(inp, waccOverridePct, termGOverridePct) {
+        const stage = normalizeStage(inp.lifecycle_stage);
+        const sMeta = LIFECYCLE_META[stage] || LIFECYCLE_META.mature;
         const rf = inp.rf_pct / 100;
         const erp = inp.erp_pct / 100;
-        const tax = inp.effective_tax_rate_pct / 100;
-        const ke = rf + inp.beta * erp;
-        const kdPre = inp.pretax_cost_of_debt_pct / 100;
-        const kdAfter = kdPre * (1 - tax);
+        const tEff = inp.effective_tax_rate_pct / 100;
+        const tMarg = inp.marginal_tax_rate_pct / 100;
+
+        const ke0 = rf + inp.beta * erp;
+        const spread0 = Math.max(0, inp.spread_pct / 100);
+        const kdPre = rf + spread0;
+        const kdAfter = kdPre * (1 - tMarg); // Marginal statutory tax shield on debt
 
         const E = inp.market_cap_m;
         const D = inp.total_debt_m;
         const tot = E + D;
         const wE = tot > 0 ? E / tot : 1;
         const wD = tot > 0 ? D / tot : 0;
-        const wacc = waccOverridePct != null
-          ? Math.max(0.025, waccOverridePct / 100)
-          : Math.max(0.025, wE * ke + wD * kdAfter);
+        const wacc0Base = Math.max(0.03, wE * ke0 + wD * kdAfter);
+
+        const fadeWacc = Boolean(inp.fade_beta);
+        const betaTerm = fadeWacc ? Math.max(0.5, Math.min(2.0, inp.terminal_beta)) : inp.beta;
+        const spreadTerm = fadeWacc ? Math.max(0.0, Math.min(0.15, inp.terminal_spread_pct / 100)) : spread0;
+        const wDTerm = fadeWacc ? Math.max(0.0, Math.min(0.60, inp.terminal_debt_weight_pct / 100)) : wD;
+        const wETerm = 1 - wDTerm;
+        const keTerm = rf + betaTerm * erp;
+        const kdAfterTerm = (rf + spreadTerm) * (1 - tMarg);
+        const waccTermBase = Math.max(0.03, wETerm * keTerm + wDTerm * kdAfterTerm);
+
+        let deltaW = 0;
+        let wacc0 = wacc0Base;
+        let waccTerm = waccTermBase;
+        if (waccOverridePct != null) {
+          const wOv = Math.max(0.03, waccOverridePct / 100);
+          deltaW = wOv - wacc0Base;
+          wacc0 = wOv;
+          waccTerm = Math.max(0.03, waccTermBase + deltaW);
+        }
 
         const rawG = termGOverridePct != null ? termGOverridePct : inp.term_g;
-        const gTerm = Math.min(rawG / 100, wacc - 0.005);
-        const reinvRate = inp.reinv_pct / 100;
+        const gTerm = Math.max(-0.02, Math.min(rawG / 100, rf, waccTerm - 0.005));
         const n = inp.horizon_years;
+        const g1 = inp.y1_g / 100;
+        const g2 = inp.y2_g / 100;
+        const g3 = inp.y3_g / 100;
+        const m0 = inp.ebit_margin_ttm_pct / 100;
+        const mTarget = inp.target_ebit_margin_pct / 100;
+        const stc = Math.max(0.35, inp.sales_to_capital);
+        const roicTerm = Math.max(0.02, inp.terminal_roic_pct / 100);
 
-        let ebitCur = inp.ebit_ttm_m;
+        const holdY = taxHoldYears(stage, n);
+        const convYr = Math.max(2, Math.min(n, Math.round(n * Number(sMeta.margin_conv_ratio || 0.5))));
+        const halfY = Math.max(1, Math.floor(n / 2));
+
+        let revCur = inp.revenue_ttm_m;
+        let nolRem = Math.max(0, inp.nol_carryforward_m || 0);
+        let cumDf = 1.0;
         let pvExplicit = 0;
         const rows = [];
 
         for (let yr = 1; yr <= n; yr++) {
-          const g = (yr === 1 ? inp.y1_g : (yr === 2 ? inp.y2_g : inp.y3_g)) / 100;
-          ebitCur = ebitCur * (1 + g);
-          const taxAmt = ebitCur > 0 ? ebitCur * tax : 0;
-          const nopat = ebitCur - taxAmt;
-          const reinv = nopat > 0 ? nopat * reinvRate : 0;
-          const fcff = nopat - reinv;
-          const df = 1 / Math.pow(1 + wacc, yr);
-          const pv = fcff * df;
-          pvExplicit += pv;
-          rows.push({ year: yr, growthPct: g * 100, ebit: ebitCur, taxAmt: taxAmt, nopat: nopat, reinv: reinv, fcff: fcff, df: df, pv: pv });
+          let gT;
+          if (yr === 1) gT = g1;
+          else if (yr === 2) gT = g2;
+          else if (yr === 3) gT = g3;
+          else {
+            const fracG = (yr - 3) / Math.max(1, (n + 1) - 3);
+            gT = g3 + fracG * (gTerm - g3);
+          }
+
+          const prevRev = revCur;
+          revCur = Math.max(1, revCur * (1 + gT));
+          const dRev = revCur - prevRev;
+
+          const mT = yr <= convYr ? (m0 + (yr / convYr) * (mTarget - m0)) : mTarget;
+          const ebitT = revCur * mT;
+
+          let baseTaxT = tEff;
+          if (yr > holdY) {
+            const fracT = (yr - holdY) / Math.max(1, n - holdY);
+            baseTaxT = tEff + fracT * (tMarg - tEff);
+          }
+
+          let taxAmt = 0;
+          let appliedTaxPct = 0;
+          let shielded = false;
+          if (ebitT <= 0) {
+            nolRem += Math.abs(ebitT);
+            taxAmt = 0;
+            appliedTaxPct = 0;
+            shielded = true;
+          } else {
+            const shield = Math.min(ebitT, nolRem);
+            if (shield > 0.01) shielded = true;
+            nolRem -= shield;
+            const taxable = ebitT - shield;
+            taxAmt = taxable * baseTaxT;
+            appliedTaxPct = (taxAmt / ebitT) * 100;
+          }
+
+          const nopatT = ebitT - taxAmt;
+          const reinvT = Math.max(0, dRev) / stc;
+          const fcffT = nopatT - reinvT;
+
+          let waccT = wacc0;
+          if (yr > halfY && fadeWacc) {
+            const fracW = (yr - halfY) / Math.max(1, n - halfY);
+            const betaT = inp.beta + fracW * (betaTerm - inp.beta);
+            const spreadT = spread0 + fracW * (spreadTerm - spread0);
+            const wDT = wD + fracW * (wDTerm - wD);
+            const keT = rf + betaT * erp;
+            const kdAfterT = (rf + spreadT) * (1 - tMarg);
+            waccT = Math.max(0.03, (1 - wDT) * keT + wDT * kdAfterT + deltaW);
+          }
+          cumDf = cumDf / (1 + waccT);
+          const pvT = fcffT * cumDf;
+          pvExplicit += pvT;
+
+          rows.push({
+            year: yr,
+            rev: revCur,
+            growthPct: gT * 100,
+            marginPct: mT * 100,
+            ebit: ebitT,
+            taxRatePct: appliedTaxPct,
+            taxAmt: taxAmt,
+            shielded: shielded,
+            nopat: nopatT,
+            reinv: reinvT,
+            fcff: fcffT,
+            waccPct: waccT * 100,
+            df: cumDf,
+            pv: pvT
+          });
         }
 
-        const ebitTerm = ebitCur * (1 + gTerm);
-        const taxTerm = ebitTerm > 0 ? ebitTerm * tax : 0;
+        const revTerm = revCur * (1 + gTerm);
+        const ebitTerm = revTerm * mTarget;
+        const taxTerm = Math.max(0, ebitTerm) * tMarg;
         const nopatTerm = ebitTerm - taxTerm;
-        const reinvTerm = nopatTerm > 0 ? nopatTerm * reinvRate : 0;
+        const termReinvRate = Math.max(0, Math.min(0.90, Math.max(0, gTerm) / roicTerm));
+        const reinvTerm = Math.max(0, nopatTerm) * termReinvRate;
         const fcffTerm = nopatTerm - reinvTerm;
-        const tv = fcffTerm / Math.max(0.005, wacc - gTerm);
-        const dfTerm = 1 / Math.pow(1 + wacc, n);
-        const pvTv = tv * dfTerm;
+        const tv = fcffTerm / Math.max(0.005, waccTerm - gTerm);
+        const pvTv = tv * cumDf;
 
         const ev = pvExplicit + pvTv;
         const equityVal = Math.max(0, ev + inp.cash_m - inp.total_debt_m);
@@ -1096,15 +1811,35 @@ DCF_SCRIPT = r"""
         const upside = inp.current_price > 0 ? ((iv / inp.current_price) - 1) * 100 : null;
 
         return {
-          kePct: ke * 100,
+          lifecycleStage: stage,
+          kePct: ke0 * 100,
+          keTermPct: keTerm * 100,
           kdPrePct: kdPre * 100,
           kdAfterPct: kdAfter * 100,
+          kdAfterTermPct: kdAfterTerm * 100,
           wEPct: wE * 100,
           wDPct: wD * 100,
-          waccPct: wacc * 100,
-          nopatNow: inp.ebit_ttm_m * (1 - tax),
+          wDTermPct: wDTerm * 100,
+          waccPct: wacc0 * 100,
+          waccTermPct: waccTerm * 100,
+          termReinvRatePct: termReinvRate * 100,
+          nopatNow: inp.ebit_ttm_m > 0 ? inp.ebit_ttm_m * (1 - tEff) : inp.ebit_ttm_m,
           rows: rows,
-          termRow: { growthPct: gTerm * 100, ebit: ebitTerm, taxAmt: taxTerm, nopat: nopatTerm, reinv: reinvTerm, fcff: fcffTerm, tv: tv, df: dfTerm, pvTv: pvTv },
+          termRow: {
+            rev: revTerm,
+            growthPct: gTerm * 100,
+            marginPct: mTarget * 100,
+            ebit: ebitTerm,
+            taxRatePct: tMarg * 100,
+            taxAmt: taxTerm,
+            nopat: nopatTerm,
+            reinv: reinvTerm,
+            fcff: fcffTerm,
+            tv: tv,
+            waccPct: waccTerm * 100,
+            df: cumDf,
+            pvTv: pvTv
+          },
           pvExplicit: pvExplicit,
           pvTv: pvTv,
           ev: ev,
@@ -1116,9 +1851,9 @@ DCF_SCRIPT = r"""
 
       function computeLiveSens(inp, baseRes) {
         const bw = baseRes.waccPct;
-        const bg = Math.min(inp.term_g, bw - 0.5);
+        const bg = Math.min(inp.term_g, baseRes.waccTermPct - 0.5);
         const wVals = [Math.max(3.5, bw - 1.0), bw, bw + 1.0];
-        const gVals = [Math.max(0.5, bg - 0.5), bg, bg + 0.5];
+        const gVals = [Math.max(0.0, bg - 0.5), bg, bg + 0.5];
         const matrix = wVals.map(function(wv) {
           return gVals.map(function(gv) {
             const r = computeSimpleDcf(inp, wv, Math.min(gv, wv - 0.5));
@@ -1138,6 +1873,42 @@ DCF_SCRIPT = r"""
         }
         const ccy = dual.currency || activeCurrency;
         const curPx = numVal(F.price, Number((dual.yahoo_today && dual.yahoo_today.current_price) || 100));
+
+        // 0. AI-Declared Lifecycle Stage & Cross-Model Agreement Strip
+        const stageList = dual.models.map(function(m) {
+          const st = normalizeStage(m.lifecycle_stage || (m.today_data && m.today_data.lifecycle_stage));
+          const lbl = LIFECYCLE_META[st] ? (isPl ? LIFECYCLE_META[st].pl : LIFECYCLE_META[st].en) : st;
+          return { stage: st, label: lbl, modelLabel: m.label || m.id || '' };
+        });
+        const stagesAgree = stageList.length <= 1 || stageList.every(function(s) { return s.stage === stageList[0].stage; });
+        let aiStageHtml = '';
+        if (stageList.length) {
+          if (stagesAgree) {
+            const st0 = stageList[0];
+            const agreeTxt = stageList.length >= 2
+              ? (isPl ? '✓ Zgodność obu modeli (Neon XHigh & Opus 5.5)' : '✓ Both models agree (Neon XHigh & Opus 5.5)')
+              : escHtml(st0.modelLabel);
+            aiStageHtml =
+              '<div class="dcf-ai-stage-bar is-agreed" id="dcf-ai-stage-bar">' +
+                '<div class="dcf-ai-stage-left">' +
+                  '<span class="dcf-ai-stage-k">' + (isPl ? 'Faza cyklu życia (wybrana przez AI)' : 'Lifecycle Stage (AI-Declared)') + '</span>' +
+                  '<span class="dcf-ai-stage-pill is-' + escHtml(st0.stage) + '">' + escHtml(st0.label) + '</span>' +
+                '</div>' +
+                '<span class="dcf-ai-stage-consensus is-agreed" id="dcf-ai-stage-consensus">' + agreeTxt + '</span>' +
+              '</div>';
+          } else {
+            aiStageHtml =
+              '<div class="dcf-ai-stage-bar is-disagreed" id="dcf-ai-stage-bar">' +
+                '<div class="dcf-ai-stage-left">' +
+                  '<span class="dcf-ai-stage-k">' + (isPl ? 'Faza cyklu życia (wybrana przez AI)' : 'Lifecycle Stage (AI-Declared)') + '</span>' +
+                  '<span class="dcf-ai-stage-pill is-neon">Neon: ' + escHtml(stageList[0].label) + '</span>' +
+                  '<span class="dcf-ai-stage-vs">vs</span>' +
+                  '<span class="dcf-ai-stage-pill is-opus">Opus: ' + escHtml(stageList[1].label) + '</span>' +
+                '</div>' +
+                '<span class="dcf-ai-stage-consensus is-disagreed" id="dcf-ai-stage-consensus">' + (isPl ? '⚠ Rozbieżność modeli — zweryfikuj poniżej' : '⚠ Model disagreement — review below') + '</span>' +
+              '</div>';
+          }
+        }
 
         // 1. Visual Football Field Valuation Range Bar
         const allVals = [curPx];
@@ -1230,23 +2001,31 @@ DCF_SCRIPT = r"""
             const upCls = up >= 0 ? 'is-pos' : 'is-neg';
             const upTxt = (up >= 0 ? '+' : '') + up.toFixed(1) + '%';
             const hYrs = Number(item.horizon_years || 6);
+            const probDisp = item.probability_pct != null ? Number(item.probability_pct).toFixed(0) + '%' : '';
+            const g1Disp = item.y1_rev_growth_pct != null ? item.y1_rev_growth_pct : item.y1_ebit_growth_pct;
+            const g2Disp = item.y2_rev_growth_pct != null ? item.y2_rev_growth_pct : item.y2_ebit_growth_pct;
+            const g3Disp = item.y3_rev_growth_pct != null ? item.y3_rev_growth_pct : item.y3_to_n_ebit_growth_pct;
+            const tmDisp = item.target_ebit_margin_pct != null ? Number(item.target_ebit_margin_pct).toFixed(1) + '%' : '—';
+            const roicDisp = item.terminal_roic_pct != null ? Number(item.terminal_roic_pct).toFixed(1) + '%' : '—';
+            const taxDisp = item.terminal_tax_rate_pct != null ? (' · ' + (isPl ? 'Podatek ' : 'Tax ') + Number(item.terminal_tax_rate_pct).toFixed(1) + '%') : '';
             return (
               '<div class="dcf-sc-card is-' + sk + '">' +
                 '<div class="dcf-sc-top">' +
                   '<div class="dcf-sc-left">' +
                     '<span class="dcf-sc-pill">' + escHtml(item.label || sk) + '</span>' +
+                    (probDisp ? '<span class="dcf-sc-prob">' + escHtml(probDisp) + '</span>' : '') +
                     '<span class="dcf-sc-iv">' + escHtml(iv) + '</span>' +
                     '<span class="dcf-sc-up ' + upCls + '">(' + upTxt + ')</span>' +
                   '</div>' +
                   '<button type="button" class="dcf-sc-apply" data-apply-model="' + mi + '" data-apply-sc="' + sk + '">' + (isPl ? 'Zastosuj' : 'Apply') + '</button>' +
                 '</div>' +
                 '<div class="dcf-sc-metrics">' +
-                  '<span class="dcf-sc-chip is-term">' + (isPl ? 'Rok terminalny: ' : 'Terminal Year: ') + hYrs + '</span>' +
-                  '<span class="dcf-sc-chip">' + (isPl ? 'R1 ' : 'Y1 ') + Number(item.y1_ebit_growth_pct).toFixed(1) + '%' + (isPl ? ' · R2 ' : ' · Y2 ') + Number(item.y2_ebit_growth_pct).toFixed(1) + '% · 3–' + hYrs + ' ' + Number(item.y3_to_n_ebit_growth_pct).toFixed(1) + '%</span>' +
-                  '<span class="dcf-sc-chip">' + (isPl ? 'Reinw. ' : 'Reinv. ') + Number(item.reinvestment_rate_pct).toFixed(0) + '% · g ' + Number(item.terminal_growth_pct).toFixed(2) + '%</span>' +
+                  '<span class="dcf-sc-chip is-term">' + (isPl ? 'Horyzont: ' : 'Horizon: ') + hYrs + (isPl ? ' lat' : 'y') + '</span>' +
+                  '<span class="dcf-sc-chip">' + (isPl ? 'Wzrost: ' : 'Growth: ') + Number(g1Disp).toFixed(1) + '% / ' + Number(g2Disp).toFixed(1) + '% / ' + Number(g3Disp).toFixed(1) + '% · g ' + Number(item.terminal_growth_pct).toFixed(2) + '%</span>' +
+                  '<span class="dcf-sc-chip">' + (isPl ? 'Marża ' : 'EBIT ') + tmDisp + ' · ROIC ' + roicDisp + taxDisp + '</span>' +
                 '</div>' +
                 '<div class="dcf-sc-arg">' +
-                  (item.horizon_rationale ? '<div><strong>' + (isPl ? 'Horyzont: ' : 'Terminal timing: ') + '</strong>' + escHtml(item.horizon_rationale) + '</div>' : '') +
+                  (item.horizon_rationale ? '<div><strong>' + (isPl ? 'Horyzont: ' : 'Horizon: ') + '</strong>' + escHtml(item.horizon_rationale) + '</div>' : '') +
                   (item.assumptions_rationale ? '<div><strong>' + (isPl ? 'Założenia: ' : 'Assumptions: ') + '</strong>' + escHtml(item.assumptions_rationale) + '</div>' : '') +
                 '</div>' +
               '</div>'
@@ -1255,7 +2034,7 @@ DCF_SCRIPT = r"""
 
           const sensHtml = buildSensitivityTableHtml(
             m.sensitivity,
-            (isPl ? 'Analiza wrażliwości (Neutral): WACC × g — ' : 'Sensitivity Matrix (Neutral): WACC × g — ') + (m.label || '')
+            (isPl ? 'Analiza wrażliwości (Neutral) — ' : 'Sensitivity Matrix (Neutral) — ') + (m.label || '')
           );
           const sources = Array.isArray(m.sources) ? m.sources : [];
           const srcHtml = sources.length
@@ -1267,12 +2046,21 @@ DCF_SCRIPT = r"""
               }).join('') + '</div>'
             : '';
 
+          const mStage = normalizeStage(m.lifecycle_stage || (m.today_data && m.today_data.lifecycle_stage));
+          const mStageLbl = LIFECYCLE_META[mStage] ? (isPl ? LIFECYCLE_META[mStage].pl : LIFECYCLE_META[mStage].en) : mStage;
+          const wStart = Number(m.wacc_pct || 0);
+          const wTerm = Number(m.wacc_terminal_pct || wStart);
+          const wDisp = Math.abs(wStart - wTerm) > 0.08
+            ? ('WACC ' + wStart.toFixed(2) + '% → ' + wTerm.toFixed(2) + '%')
+            : ('WACC ' + wStart.toFixed(2) + '%');
+
           return (
             '<div class="dcf-model-col ' + cls + '" data-dcf-model-col="' + mi + '">' +
               '<div class="dcf-model-head">' +
-                '<div class="dcf-model-title">' + escHtml(m.label || m.id) + ' <span class="dcf-model-wacc">WACC ' + Number(m.wacc_pct || 0).toFixed(2) + '%</span></div>' +
-                '<button type="button" class="dcf-model-load-btn" data-load-today="' + mi + '">' + (isPl ? 'Wczytaj dane bieżące' : 'Load Today’s Data') + '</button>' +
+                '<div class="dcf-model-title">' + escHtml(m.label || m.id) + ' <span class="dcf-model-lc-pill">' + escHtml(mStageLbl) + '</span> <span class="dcf-model-wacc">' + escHtml(wDisp) + '</span></div>' +
+                '<button type="button" class="dcf-model-load-btn" data-load-today="' + mi + '">' + (isPl ? 'Wczytaj dane bazowe' : 'Load Baseline') + '</button>' +
               '</div>' +
+              (m.lifecycle_rationale ? '<div class="dcf-model-lc-note">' + escHtml(m.lifecycle_rationale) + '</div>' : '') +
               '<div class="dcf-model-scenarios">' + scHtml + '</div>' +
               sensHtml +
               srcHtml +
@@ -1280,7 +2068,149 @@ DCF_SCRIPT = r"""
           );
         }).join('');
 
-        dualWrap.innerHTML = ffHtml + diffHtml + '<div class="dcf-models-grid">' + colsHtml + '</div>';
+        // 4. Cross-Model Scenario Averages & Most-Likely Probability Verdict Panel
+        function buildConsensusObject() {
+          if (dual.consensus_summary && dual.consensus_summary.scenarios) {
+            return dual.consensus_summary;
+          }
+          const scOut = {};
+          ['bear', 'neutral', 'bull'].forEach(function(sk) {
+            const ivs = [];
+            const probs = [];
+            dual.models.forEach(function(m) {
+              const scObj = m.scenarios && m.scenarios[sk];
+              const v = scObj && scObj.valuation && Number(scObj.valuation.intrinsic_value);
+              if (Number.isFinite(v)) ivs.push(v);
+              const pr = scObj && scObj.probability_pct != null ? Number(scObj.probability_pct) : null;
+              if (pr != null && Number.isFinite(pr)) probs.push(pr);
+            });
+            const avgIv = ivs.length ? ivs.reduce(function(a, b) { return a + b; }, 0) / ivs.length : 0;
+            const avgPr = probs.length ? probs.reduce(function(a, b) { return a + b; }, 0) / probs.length : (sk === 'neutral' ? 50 : 25);
+            scOut[sk] = {
+              avg_iv: avgIv,
+              avg_upside_pct: curPx > 0 ? ((avgIv / curPx) - 1) * 100 : 0,
+              avg_probability_pct: avgPr,
+              model_ivs: ivs,
+              model_probs: probs
+            };
+          });
+          let topSc = 'neutral';
+          ['bear', 'neutral', 'bull'].forEach(function(sk) {
+            if (scOut[sk].avg_probability_pct > scOut[topSc].avg_probability_pct) topSc = sk;
+          });
+          const expIv = ['bear', 'neutral', 'bull'].reduce(function(acc, sk) {
+            return acc + (scOut[sk].avg_probability_pct / 100) * scOut[sk].avg_iv;
+          }, 0);
+          const picks = dual.models.map(function(m) {
+            const scM = m.scenarios || {};
+            let ml = m.most_likely_scenario || 'neutral';
+            if (!scM[ml]) ml = 'neutral';
+            return {
+              id: m.id || '',
+              label: m.label || m.id || '',
+              most_likely: ml,
+              probability_pct: Number((scM[ml] && scM[ml].probability_pct) || 50),
+              rationale: m.probability_rationale || ''
+            };
+          });
+          const agree = picks.length <= 1 || picks.every(function(p) { return p.most_likely === picks[0].most_likely; });
+          return {
+            scenarios: scOut,
+            expected_iv: expIv,
+            expected_upside_pct: curPx > 0 ? ((expIv / curPx) - 1) * 100 : 0,
+            most_likely_scenario: topSc,
+            most_likely_probability_pct: scOut[topSc].avg_probability_pct,
+            models_agree_on_most_likely: agree,
+            model_picks: picks
+          };
+        }
+
+        const scNames = { bear: 'Bearish', neutral: 'Neutral', bull: 'Bullish' };
+        const cons = buildConsensusObject();
+        const topKey = cons.most_likely_scenario || 'neutral';
+        const topName = scNames[topKey] || topKey;
+        const topProb = Number(cons.most_likely_probability_pct || 0).toFixed(1) + '%';
+        const expUp = Number(cons.expected_upside_pct || 0);
+        const expUpCls = expUp >= 0 ? 'is-pos' : 'is-neg';
+        const expUpTxt = (expUp >= 0 ? '+' : '') + expUp.toFixed(1) + '%';
+        const picksList = Array.isArray(cons.model_picks) ? cons.model_picks : [];
+        let verdictTxt = '';
+        if (cons.models_agree_on_most_likely && picksList.length >= 2) {
+          verdictTxt = isPl
+            ? ('Oba modele stawiają na: ' + topName + ' (' + topProb + ')')
+            : ('Both models favor: ' + topName + ' (' + topProb + ')');
+        } else if (picksList.length >= 2) {
+          verdictTxt = isPl
+            ? ('Najwyższa średnia: ' + topName + ' (' + topProb + ') · Neon: ' + (scNames[picksList[0].most_likely] || picksList[0].most_likely) + ' vs Opus: ' + (scNames[picksList[1].most_likely] || picksList[1].most_likely))
+            : ('Highest avg: ' + topName + ' (' + topProb + ') · Neon: ' + (scNames[picksList[0].most_likely] || picksList[0].most_likely) + ' vs Opus: ' + (scNames[picksList[1].most_likely] || picksList[1].most_likely));
+        } else {
+          verdictTxt = (isPl ? 'Najbardziej prawdopodobny: ' : 'Most likely: ') + topName + ' (' + topProb + ')';
+        }
+
+        const consCardsHtml = ['bear', 'neutral', 'bull'].map(function(sk) {
+          const sObj = (cons.scenarios && cons.scenarios[sk]) || {};
+          const avgIv = Number(sObj.avg_iv || 0);
+          const avgUp = Number(sObj.avg_upside_pct || 0);
+          const avgPr = Number(sObj.avg_probability_pct || 0);
+          const uCls = avgUp >= 0 ? 'is-pos' : 'is-neg';
+          const uTxt = (avgUp >= 0 ? '+' : '') + avgUp.toFixed(1) + '%';
+          const isTop = sk === topKey;
+          const mIvs = Array.isArray(sObj.model_ivs) ? sObj.model_ivs : [];
+          const mPrs = Array.isArray(sObj.model_probs) ? sObj.model_probs : [];
+          const splitParts = [];
+          dual.models.forEach(function(m, idx) {
+            const shortLbl = idx === 0 ? 'Neon' : 'Opus';
+            const ivStr = mIvs[idx] != null ? fmtNum(mIvs[idx], 2) : '—';
+            const prStr = mPrs[idx] != null ? (' (' + Number(mPrs[idx]).toFixed(0) + '%)') : '';
+            splitParts.push(shortLbl + ': ' + ivStr + prStr);
+          });
+          return (
+            '<div class="dcf-cons-sc-card is-' + sk + (isTop ? ' is-top-prob' : '') + '" data-dcf-cons-sc="' + sk + '">' +
+              '<div class="dcf-cons-sc-top">' +
+                '<span class="dcf-sc-pill">' + escHtml(scNames[sk]) + (isPl ? ' · średnia' : ' · avg') + '</span>' +
+                '<span class="dcf-cons-sc-prob">' + avgPr.toFixed(1) + '%</span>' +
+              '</div>' +
+              '<div class="dcf-cons-sc-iv-row">' +
+                '<span class="dcf-cons-sc-iv">' + fmtNum(avgIv, 2) + ' ' + escHtml(ccy) + '</span>' +
+                '<span class="dcf-sc-up ' + uCls + '">(' + uTxt + ')</span>' +
+              '</div>' +
+              '<div class="dcf-cons-prob-track"><div class="dcf-cons-prob-fill" style="width:' + Math.max(2, Math.min(100, avgPr)).toFixed(1) + '%;"></div></div>' +
+              '<div class="dcf-cons-sc-split">' + escHtml(splitParts.join('  ·  ')) + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        const reasonBoxesHtml = picksList.filter(function(p) { return p.rationale; }).map(function(p) {
+          const pScName = scNames[p.most_likely] || p.most_likely;
+          return (
+            '<div class="dcf-cons-reason-box">' +
+              '<div class="dcf-cons-reason-head">' +
+                '<span>' + escHtml(p.label) + '</span>' +
+                '<span class="dcf-cons-verdict-badge is-' + escHtml(p.most_likely) + '">' + escHtml(pScName) + ' · ' + Number(p.probability_pct || 0).toFixed(0) + '%</span>' +
+              '</div>' +
+              '<div class="dcf-cons-reason-txt">' + escHtml(p.rationale) + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        const consHtml =
+          '<div class="dcf-consensus-card" id="dcf-consensus-panel">' +
+            '<div class="dcf-cons-head">' +
+              '<div class="dcf-cons-title-wrap">' +
+                '<h3 class="dcf-cons-title">' + (isPl ? 'Konsensus modeli i najbardziej prawdopodobny scenariusz' : 'Model Consensus & Most Likely Scenario') + '</h3>' +
+                '<span class="dcf-cons-verdict-badge is-' + escHtml(topKey) + '" id="dcf-consensus-verdict">' + escHtml(verdictTxt) + '</span>' +
+              '</div>' +
+              '<div class="dcf-cons-expected">' +
+                '<span class="dcf-cons-exp-lbl">' + (isPl ? 'Wartość ważona prawd.' : 'Probability-Weighted') + '</span>' +
+                '<span class="dcf-cons-exp-val" id="dcf-consensus-expected">' + fmtNum(cons.expected_iv, 2) + ' ' + escHtml(ccy) + '</span>' +
+                '<span class="dcf-sc-up ' + expUpCls + '">(' + expUpTxt + ')</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="dcf-cons-grid">' + consCardsHtml + '</div>' +
+            (reasonBoxesHtml ? '<div class="dcf-cons-reasons">' + reasonBoxesHtml + '</div>' : '') +
+          '</div>';
+
+        dualWrap.innerHTML = aiStageHtml + ffHtml + diffHtml + '<div class="dcf-models-grid">' + colsHtml + '</div>' + consHtml;
 
         // Bind discrepancy resolution buttons
         dualWrap.querySelectorAll('[data-pick-diff]').forEach(function(btn) {
@@ -1291,14 +2221,21 @@ DCF_SCRIPT = r"""
             const d = diffs[idx];
             if (!d) return;
             const picked = src === 'neon' ? d.neon_val : (src === 'opus' ? d.opus_val : d.yahoo_val);
-            const fKey = FIELD_TO_INPUT[d.field];
-            if (fKey && F[fKey] && picked != null) {
-              if (d.field === 'credit_rating') {
-                F.rating.value = String(picked);
-                const sp = ratingMap.get(String(picked));
-                if (sp != null && F.spread) F.spread.value = sp.toFixed(2);
-              } else {
-                F[fKey].value = String(picked);
+            if (d.field === 'lifecycle_stage' && picked != null) {
+              setLifecycleStage(String(picked), true);
+            } else if (d.field === 'ebit_ttm_m' && picked != null && F.margin_now) {
+              const curRev = Math.max(1, numVal(F.rev, 1000));
+              F.margin_now.value = ((Number(picked) / curRev) * 100).toFixed(2);
+            } else {
+              const fKey = FIELD_TO_INPUT[d.field];
+              if (fKey && F[fKey] && picked != null) {
+                if (d.field === 'credit_rating') {
+                  F.rating.value = String(picked);
+                  const sp = ratingMap.get(String(picked));
+                  if (sp != null && F.spread) F.spread.value = sp.toFixed(2);
+                } else {
+                  F[fKey].value = String(picked);
+                }
               }
             }
             const card = btn.closest('.dcf-diff-card');
@@ -1319,7 +2256,7 @@ DCF_SCRIPT = r"""
           });
         });
 
-        // Bind Apply Scenario (loads that model's Today's Data + exact free Terminal Year + assumptions!)
+        // Bind Apply Scenario (loads that model's Today's Data + Lifecycle + exact free Terminal Year + assumptions!)
         dualWrap.querySelectorAll('[data-apply-model]').forEach(function(btn) {
           btn.addEventListener('click', function() {
             const mi = Number(btn.getAttribute('data-apply-model'));
@@ -1328,12 +2265,23 @@ DCF_SCRIPT = r"""
             const item = m && m.scenarios && m.scenarios[sk];
             if (!m || !item) return;
             if (m.today_data) applyTodayDataObject(m.today_data);
+            if (item.lifecycle_stage || m.lifecycle_stage) setLifecycleStage(item.lifecycle_stage || m.lifecycle_stage, false);
             if (F.horizon) F.horizon.value = String(item.horizon_years || 6);
-            if (F.y1_g) F.y1_g.value = Number(item.y1_ebit_growth_pct).toFixed(1);
-            if (F.y2_g) F.y2_g.value = Number(item.y2_ebit_growth_pct).toFixed(1);
-            if (F.y3_g) F.y3_g.value = Number(item.y3_to_n_ebit_growth_pct).toFixed(1);
-            if (F.reinv) F.reinv.value = Number(item.reinvestment_rate_pct).toFixed(1);
-            if (F.term_g) F.term_g.value = Number(item.terminal_growth_pct).toFixed(2);
+            const g1 = item.y1_rev_growth_pct != null ? item.y1_rev_growth_pct : item.y1_ebit_growth_pct;
+            const g2 = item.y2_rev_growth_pct != null ? item.y2_rev_growth_pct : item.y2_ebit_growth_pct;
+            const g3 = item.y3_rev_growth_pct != null ? item.y3_rev_growth_pct : item.y3_to_n_ebit_growth_pct;
+            if (F.y1_g && g1 != null) F.y1_g.value = Number(g1).toFixed(1);
+            if (F.y2_g && g2 != null) F.y2_g.value = Number(g2).toFixed(1);
+            if (F.y3_g && g3 != null) F.y3_g.value = Number(g3).toFixed(1);
+            if (F.target_margin && item.target_ebit_margin_pct != null) F.target_margin.value = Number(item.target_ebit_margin_pct).toFixed(1);
+            if (F.stc && item.sales_to_capital != null) F.stc.value = Number(item.sales_to_capital).toFixed(2);
+            if (F.term_roic && item.terminal_roic_pct != null) F.term_roic.value = Number(item.terminal_roic_pct).toFixed(1);
+            if (F.tax_marg && item.terminal_tax_rate_pct != null) F.tax_marg.value = Number(item.terminal_tax_rate_pct).toFixed(1);
+            if (F.term_g && item.terminal_growth_pct != null) F.term_g.value = Number(item.terminal_growth_pct).toFixed(2);
+            if (item.fade_beta != null) activeFadeWacc = Boolean(item.fade_beta);
+            if (item.terminal_beta != null) activeTermBeta = Number(item.terminal_beta);
+            if (item.terminal_spread_pct != null) activeTermSpread = Number(item.terminal_spread_pct);
+            if (item.terminal_debt_weight_pct != null) activeTermDw = Number(item.terminal_debt_weight_pct);
             renderAll();
           });
         });
@@ -1341,6 +2289,10 @@ DCF_SCRIPT = r"""
 
       function renderAll() {
         const isPl = REPORT_LANG === 'pl';
+        if (!hasSavedDcf(activeDualData) && !manualEntryOpen) {
+          syncDcfVisibility();
+          return;
+        }
         const inp = readSimpleInputs();
         if (F.kd_view) F.kd_view.value = inp.pretax_cost_of_debt_pct.toFixed(2);
         const res = computeSimpleDcf(inp);
@@ -1353,6 +2305,9 @@ DCF_SCRIPT = r"""
           const upCls = up == null ? '' : (up >= 0 ? 'is-upside-pos' : 'is-upside-neg');
           const upValCls = up == null ? '' : (up >= 0 ? 'is-pos' : 'is-neg');
           const upText = up == null ? '—' : ((up >= 0 ? '+' : '') + up.toFixed(1) + '%');
+          const waccHero = Math.abs(res.waccPct - res.waccTermPct) > 0.08
+            ? (res.waccPct.toFixed(2) + '% → ' + res.waccTermPct.toFixed(2) + '%')
+            : (res.waccPct.toFixed(2) + '%');
           heroWrap.innerHTML =
             '<div class="dcf-hero-card is-iv">' +
               '<div class="dcf-hero-lbl">' + (isPl ? 'Wartość wewnętrzna' : 'Intrinsic Value') + '</div>' +
@@ -1364,7 +2319,7 @@ DCF_SCRIPT = r"""
             '</div>' +
             '<div class="dcf-hero-card is-wacc">' +
               '<div class="dcf-hero-lbl">WACC</div>' +
-              '<div class="dcf-hero-val" id="dcf-out-wacc">' + res.waccPct.toFixed(2) + '%</div>' +
+              '<div class="dcf-hero-val" id="dcf-out-wacc">' + waccHero + '</div>' +
             '</div>' +
             '<div class="dcf-hero-card is-ev">' +
               '<div class="dcf-hero-lbl">Enterprise Value</div>' +
@@ -1372,49 +2327,66 @@ DCF_SCRIPT = r"""
             '</div>';
         }
 
-        if (waccStrip) {
-          waccStrip.innerHTML =
-            '<span class="dcf-mini-pill">Ke: <strong>' + res.kePct.toFixed(2) + '%</strong></span>' +
-            '<span class="dcf-mini-pill">' + (isPl ? 'Kd po podatku:' : 'After-tax Kd:') + ' <strong>' + res.kdAfterPct.toFixed(2) + '%</strong></span>' +
-            '<span class="dcf-mini-pill">' + (isPl ? 'Struktura E/D:' : 'Weights E/D:') + ' <strong>' + res.wEPct.toFixed(0) + '% / ' + res.wDPct.toFixed(0) + '%</strong></span>' +
-            '<span class="dcf-mini-pill is-accent">' + (isPl ? 'Dzisiejszy NOPAT:' : 'Today NOPAT:') + ' <strong>' + escHtml(fmtCompactM(res.nopatNow, ccy)) + '</strong></span>';
-        }
-
-        if (fcffBar) {
-          const keepPct = Math.max(0, 100 - inp.reinv_pct);
-          fcffBar.innerHTML = isPl
-            ? ('<span>FCFF = NOPAT − Reinwestycje</span><strong>' + keepPct.toFixed(0) + '% NOPAT zostaje jako wolna gotówka (FCFF)</strong>')
-            : ('<span>FCFF = NOPAT − Reinvestment</span><strong>' + keepPct.toFixed(0) + '% of NOPAT becomes free cash flow (FCFF)</strong>');
-        }
-
         if (liveSensWrap) {
           liveSensWrap.innerHTML = buildSensitivityTableHtml(
             computeLiveSens(inp, res),
-            isPl ? 'Twoja analiza wrażliwości (na żywo): WACC × g' : 'Live Sensitivity Matrix: WACC × Terminal g'
+            isPl ? 'Analiza wrażliwości: WACC × g' : 'Sensitivity Matrix: WACC × g'
           );
         }
 
         if (bridgeGrid) {
+          const sharesDisp = inp.diluted_shares_m >= 1000
+            ? (fmtNum(inp.diluted_shares_m / 1000, 2) + ' B')
+            : (fmtNum(inp.diluted_shares_m, 1) + ' M');
+          const eqNeg = res.upside != null && res.upside < 0;
+          const upDisp = res.upside != null
+            ? ((res.upside >= 0 ? '+' : '') + res.upside.toFixed(1) + '% vs ' + fmtNum(inp.current_price, 2) + ' ' + ccy)
+            : '';
           bridgeGrid.innerHTML =
-            '<div class="dcf-bridge-step"><span class="dcf-bridge-k">' + (isPl ? '1. PV(FCFF Lata 1–' + inp.horizon_years + ')' : '1. PV(FCFF Y1–' + inp.horizon_years + ')') + '</span><span class="dcf-bridge-v">' + escHtml(fmtCompactM(res.pvExplicit, ccy)) + '</span></div>' +
-            '<div class="dcf-bridge-step"><span class="dcf-bridge-k">' + (isPl ? '2. + PV(Wartość rezydualna)' : '2. + PV(Terminal Value)') + '</span><span class="dcf-bridge-v">' + escHtml(fmtCompactM(res.pvTv, ccy)) + '</span></div>' +
-            '<div class="dcf-bridge-step"><span class="dcf-bridge-k">3. = Enterprise Value</span><span class="dcf-bridge-v">' + escHtml(fmtCompactM(res.ev, ccy)) + '</span></div>' +
-            '<div class="dcf-bridge-step"><span class="dcf-bridge-k">' + (isPl ? '4. + Gotówka − Dług = Equity' : '4. + Cash − Debt = Equity') + '</span><span class="dcf-bridge-v">' + escHtml(fmtCompactM(res.equityVal, ccy)) + '</span></div>' +
-            '<div class="dcf-bridge-step is-eq"><span class="dcf-bridge-k">' + (isPl ? '5. ÷ Akcje (' + fmtNum(inp.diluted_shares_m, 1) + 'M)' : '5. ÷ Shares (' + fmtNum(inp.diluted_shares_m, 1) + 'M)') + '</span><span class="dcf-bridge-v">' + fmtNum(res.iv, 2) + ' ' + escHtml(ccy) + '</span></div>';
+            '<div class="dcf-eq-numerator">' +
+              '<div class="dcf-eq-num-terms">' +
+                '<div class="dcf-eq-term"><span class="dcf-eq-k">' + (isPl ? 'PV(FCFF 1–' + inp.horizon_years + ')' : 'PV(FCFF Y1–' + inp.horizon_years + ')') + '</span><span class="dcf-eq-v">' + escHtml(fmtCompactM(res.pvExplicit, ccy)) + '</span></div>' +
+                '<span class="dcf-eq-op">+</span>' +
+                '<div class="dcf-eq-term"><span class="dcf-eq-k">PV(Terminal)</span><span class="dcf-eq-v">' + escHtml(fmtCompactM(res.pvTv, ccy)) + '</span></div>' +
+                '<span class="dcf-eq-op">+</span>' +
+                '<div class="dcf-eq-term"><span class="dcf-eq-k">' + (isPl ? 'Gotówka' : 'Cash') + '</span><span class="dcf-eq-v">' + escHtml(fmtCompactM(inp.cash_m, ccy)) + '</span></div>' +
+                '<span class="dcf-eq-op">−</span>' +
+                '<div class="dcf-eq-term"><span class="dcf-eq-k">' + (isPl ? 'Dług' : 'Debt') + '</span><span class="dcf-eq-v">' + escHtml(fmtCompactM(inp.total_debt_m, ccy)) + '</span></div>' +
+              '</div>' +
+              '<div class="dcf-eq-num-sub">' +
+                '<span>Enterprise Value = <strong>' + escHtml(fmtCompactM(res.ev, ccy)) + '</strong></span>' +
+                '<span>·</span>' +
+                '<span>Equity Value = <strong>' + escHtml(fmtCompactM(res.equityVal, ccy)) + '</strong></span>' +
+              '</div>' +
+            '</div>' +
+            '<span class="dcf-eq-op is-big">÷</span>' +
+            '<div class="dcf-eq-term is-shares">' +
+              '<span class="dcf-eq-k">' + (isPl ? 'Liczba akcji' : 'Diluted Shares') + '</span>' +
+              '<span class="dcf-eq-v">' + escHtml(sharesDisp) + '</span>' +
+            '</div>' +
+            '<span class="dcf-eq-op is-big">=</span>' +
+            '<div class="dcf-eq-result' + (eqNeg ? ' is-neg' : '') + '" id="dcf-eq-share-result">' +
+              '<span class="dcf-eq-res-lbl">' + (isPl ? 'Wartość na 1 akcję' : 'Intrinsic Value / Share') + '</span>' +
+              '<span class="dcf-eq-res-val">' + fmtNum(res.iv, 2) + ' ' + escHtml(ccy) + '</span>' +
+              (upDisp ? '<span class="dcf-eq-res-up">' + escHtml(upDisp) + '</span>' : '') +
+            '</div>';
         }
 
         if (cfBody) {
           const rowsHtml = res.rows.map(function(r) {
+            const taxCls = r.shielded ? 'dcf-tax-shield' : (Math.abs(r.taxRatePct - inp.effective_tax_rate_pct) > 0.5 ? 'dcf-tax-climb' : '');
             return (
               '<tr>' +
                 '<td><strong>' + (isPl ? 'Rok ' : 'Year ') + r.year + '</strong></td>' +
+                '<td>' + fmtNum(r.rev, 1) + '</td>' +
                 '<td>' + (r.growthPct >= 0 ? '+' : '') + r.growthPct.toFixed(1) + '%</td>' +
+                '<td>' + r.marginPct.toFixed(1) + '%</td>' +
                 '<td>' + fmtNum(r.ebit, 1) + '</td>' +
-                '<td>−' + fmtNum(r.taxAmt, 1) + '</td>' +
+                '<td class="' + taxCls + '">' + r.taxRatePct.toFixed(1) + '%' + (r.shielded ? ' (NOL)' : '') + '</td>' +
                 '<td>' + fmtNum(r.nopat, 1) + '</td>' +
                 '<td>−' + fmtNum(r.reinv, 1) + '</td>' +
                 '<td><strong>' + fmtNum(r.fcff, 1) + '</strong></td>' +
-                '<td>' + r.df.toFixed(3) + '</td>' +
+                '<td>' + r.waccPct.toFixed(2) + '%</td>' +
                 '<td><strong>' + fmtNum(r.pv, 1) + '</strong></td>' +
               '</tr>'
             );
@@ -1423,13 +2395,15 @@ DCF_SCRIPT = r"""
           const termHtml =
             '<tr class="dcf-terminal-row">' +
               '<td>Terminal (TV)</td>' +
-              '<td>+' + trm.growthPct.toFixed(2) + '%</td>' +
+              '<td>' + fmtNum(trm.rev, 1) + '</td>' +
+              '<td>' + (trm.growthPct >= 0 ? '+' : '') + trm.growthPct.toFixed(2) + '%</td>' +
+              '<td>' + trm.marginPct.toFixed(1) + '%</td>' +
               '<td>' + fmtNum(trm.ebit, 1) + '</td>' +
-              '<td>−' + fmtNum(trm.taxAmt, 1) + '</td>' +
+              '<td class="dcf-tax-climb">' + trm.taxRatePct.toFixed(1) + '%</td>' +
               '<td>' + fmtNum(trm.nopat, 1) + '</td>' +
               '<td>−' + fmtNum(trm.reinv, 1) + '</td>' +
               '<td><strong>TV: ' + fmtNum(trm.tv, 0) + '</strong></td>' +
-              '<td>' + trm.df.toFixed(3) + '</td>' +
+              '<td>' + trm.waccPct.toFixed(2) + '%</td>' +
               '<td><strong>' + fmtNum(trm.pvTv, 1) + '</strong></td>' +
             '</tr>';
           cfBody.innerHTML = rowsHtml + termHtml;
@@ -1457,21 +2431,36 @@ DCF_SCRIPT = r"""
         activeSector = String(inp.sector || 'Technology');
         activeCountry = String(inp.country_code || 'US');
         activeDualData = rec.ai_scenarios || null;
+        manualEntryOpen = false;
 
         const price = Number(inp.current_price || 100);
         const mcap = rec.market_cap_m != null ? Number(rec.market_cap_m) : (price * Number(inp.diluted_shares_m || 100));
-        const ebit = rec.ebit_ttm_m != null ? Number(rec.ebit_ttm_m) : (Number(inp.revenue_ttm_m || 1000) * Number(inp.ebit_margin_ttm_pct || 20) / 100);
+        const rev = Number(inp.revenue_ttm_m || 1000);
+        const mNow = Number(inp.ebit_margin_ttm_pct != null ? inp.ebit_margin_ttm_pct : 20);
         const spread = rec.credit_spread_pct != null ? Number(rec.credit_spread_pct) : Math.max(0.5, Number(inp.pretax_cost_of_debt_pct || 5.3) - Number(inp.rf_pct || 4.25));
         const rating = String(rec.synthetic_rating || 'A');
-        const reinv = rec.reinvestment_rate_pct != null ? Number(rec.reinvestment_rate_pct) : 25.0;
+        const stc = Number(inp.sales_to_capital || 2.2);
+        const effTax = Number(inp.effective_tax_rate_pct != null ? inp.effective_tax_rate_pct : 19);
+        const margTax = Number(inp.marginal_tax_rate_pct != null ? inp.marginal_tax_rate_pct : 25);
+        const nol = Number(rec.nol_carryforward_m || 0);
+        const betaVal = Number(inp.beta || 1.05);
+        const stageInit = normalizeStage(
+          rec.lifecycle_stage ||
+          (activeDualData && activeDualData.models && activeDualData.models[0] && activeDualData.models[0].lifecycle_stage) ||
+          (mNow <= 0 ? 'startup' : (Number(inp.y1_rev_growth_pct || 8) >= 12 ? 'growth' : 'mature'))
+        );
 
+        setLifecycleStage(stageInit, false);
         if (F.price) F.price.value = price.toFixed(2);
         if (F.mcap) F.mcap.value = mcap.toFixed(1);
         if (F.debt) F.debt.value = Number(inp.total_debt_m || 0).toFixed(1);
         if (F.cash) F.cash.value = Number(inp.cash_m || 0).toFixed(1);
-        if (F.ebit) F.ebit.value = ebit.toFixed(1);
-        if (F.tax_eff) F.tax_eff.value = Number(inp.effective_tax_rate_pct || 19).toFixed(1);
-        if (F.beta) F.beta.value = Number(inp.beta || 1.05).toFixed(2);
+        if (F.rev) F.rev.value = rev.toFixed(1);
+        if (F.margin_now) F.margin_now.value = mNow.toFixed(2);
+        if (F.tax_eff) F.tax_eff.value = effTax.toFixed(2);
+        if (F.tax_marg) F.tax_marg.value = margTax.toFixed(1);
+        if (F.nol) F.nol.value = nol.toFixed(1);
+        if (F.beta) F.beta.value = betaVal.toFixed(2);
         if (F.rf) F.rf.value = Number(inp.rf_pct || 4.25).toFixed(2);
         if (F.erp) F.erp.value = Number(inp.erp_pct || DCF_DATA.us_implied_erp || 4.23).toFixed(2);
         if (F.rating && ratingMap.has(rating)) F.rating.value = rating;
@@ -1480,31 +2469,59 @@ DCF_SCRIPT = r"""
         if (F.y1_g) F.y1_g.value = Number(inp.y1_rev_growth_pct || 10).toFixed(1);
         if (F.y2_g) F.y2_g.value = Number(inp.y2_rev_growth_pct || 8).toFixed(1);
         if (F.y3_g) F.y3_g.value = Number(inp.y3_rev_growth_pct || 6).toFixed(1);
-        if (F.reinv) F.reinv.value = reinv.toFixed(1);
+        if (F.target_margin) F.target_margin.value = Number(inp.target_ebit_margin_pct != null ? inp.target_ebit_margin_pct : mNow).toFixed(1);
+        if (F.stc) F.stc.value = stc.toFixed(2);
+        if (F.term_roic) F.term_roic.value = Number(inp.terminal_roic_pct || 12).toFixed(1);
         if (F.term_g) F.term_g.value = Number(inp.terminal_growth_pct || 2.5).toFixed(2);
-        if (reinvHistEl) reinvHistEl.textContent = 'hist. ' + reinv.toFixed(0) + '%';
+        const doFadeInit = (stageInit === 'startup' || stageInit === 'growth');
+        const stMetaInit = LIFECYCLE_META[stageInit] || LIFECYCLE_META.mature;
+        const debtVal = Number(inp.total_debt_m || 0);
+        const curDwInit = (mcap + debtVal) > 0 ? (debtVal / (mcap + debtVal)) * 100 : 0;
+        activeFadeWacc = doFadeInit;
+        activeTermBeta = doFadeInit ? Math.min(betaVal, Number(stMetaInit.target_beta || 1.05)) : betaVal;
+        activeTermSpread = doFadeInit ? Math.min(spread, Number(stMetaInit.target_spread_pct || 0.92)) : spread;
+        activeTermDw = doFadeInit ? Math.min(45, Math.max(curDwInit, Number(stMetaInit.target_debt_weight_pct || 12))) : curDwInit;
 
         // If saved Dual-AI or manual snapshot exists, hydrate calculator cleanly
         if (activeDualData && activeDualData.manual_snapshot) {
           const ms = activeDualData.manual_snapshot;
           if (ms.today) applyTodayDataObject(ms.today);
           if (ms.scenario) {
-            if (F.horizon && ms.scenario.horizon_years != null) F.horizon.value = String(ms.scenario.horizon_years);
-            if (F.y1_g && ms.scenario.y1_ebit_growth_pct != null) F.y1_g.value = Number(ms.scenario.y1_ebit_growth_pct).toFixed(1);
-            if (F.y2_g && ms.scenario.y2_ebit_growth_pct != null) F.y2_g.value = Number(ms.scenario.y2_ebit_growth_pct).toFixed(1);
-            if (F.y3_g && ms.scenario.y3_to_n_ebit_growth_pct != null) F.y3_g.value = Number(ms.scenario.y3_to_n_ebit_growth_pct).toFixed(1);
-            if (F.term_g && ms.scenario.terminal_growth_pct != null) F.term_g.value = Number(ms.scenario.terminal_growth_pct).toFixed(2);
+            const sc = ms.scenario;
+            if (F.horizon && sc.horizon_years != null) F.horizon.value = String(sc.horizon_years);
+            const g1 = sc.y1_rev_growth_pct != null ? sc.y1_rev_growth_pct : sc.y1_ebit_growth_pct;
+            const g2 = sc.y2_rev_growth_pct != null ? sc.y2_rev_growth_pct : sc.y2_ebit_growth_pct;
+            const g3 = sc.y3_rev_growth_pct != null ? sc.y3_rev_growth_pct : sc.y3_to_n_ebit_growth_pct;
+            if (F.y1_g && g1 != null) F.y1_g.value = Number(g1).toFixed(1);
+            if (F.y2_g && g2 != null) F.y2_g.value = Number(g2).toFixed(1);
+            if (F.y3_g && g3 != null) F.y3_g.value = Number(g3).toFixed(1);
+            if (F.target_margin && sc.target_ebit_margin_pct != null) F.target_margin.value = Number(sc.target_ebit_margin_pct).toFixed(1);
+            if (F.stc && sc.sales_to_capital != null) F.stc.value = Number(sc.sales_to_capital).toFixed(2);
+            if (F.term_roic && sc.terminal_roic_pct != null) F.term_roic.value = Number(sc.terminal_roic_pct).toFixed(1);
+            if (F.term_g && sc.terminal_growth_pct != null) F.term_g.value = Number(sc.terminal_growth_pct).toFixed(2);
+            if (sc.fade_wacc != null || sc.fade_beta != null) activeFadeWacc = Boolean(sc.fade_wacc != null ? sc.fade_wacc : sc.fade_beta);
+            if (sc.terminal_beta != null) activeTermBeta = Number(sc.terminal_beta);
+            if (sc.terminal_spread_pct != null) activeTermSpread = Number(sc.terminal_spread_pct);
+            if (sc.terminal_debt_weight_pct != null) activeTermDw = Number(sc.terminal_debt_weight_pct);
           }
         } else if (activeDualData && Array.isArray(activeDualData.models) && activeDualData.models[0]) {
           const neu = activeDualData.models[0].scenarios && activeDualData.models[0].scenarios.neutral;
           if (neu && F.horizon) F.horizon.value = String(neu.horizon_years || 6);
+          if (neu && neu.fade_beta != null) activeFadeWacc = Boolean(neu.fade_beta);
+          if (neu && neu.terminal_beta != null) activeTermBeta = Number(neu.terminal_beta);
+          if (neu && neu.terminal_spread_pct != null) activeTermSpread = Number(neu.terminal_spread_pct);
+          if (neu && neu.terminal_debt_weight_pct != null) activeTermDw = Number(neu.terminal_debt_weight_pct);
+          if (neu && F.tax_marg && neu.terminal_tax_rate_pct != null) F.tax_marg.value = Number(neu.terminal_tax_rate_pct).toFixed(1);
         }
 
         renderCompanyStrip();
         renderCompanyBanner();
         setStatusPills({ warnings: rec.warnings || [] });
-        renderDualModels();
-        renderAll();
+        syncDcfVisibility();
+        if (hasSavedDcf(activeDualData)) {
+          renderDualModels();
+          renderAll();
+        }
       }
 
       async function loadYahooSymbol(symbolToLoad, forceRefresh) {
@@ -1578,7 +2595,7 @@ DCF_SCRIPT = r"""
       Object.keys(F).forEach(function(k) {
         const el = F[k];
         if (!el || el === F.kd_view) return;
-        const evName = el.tagName === 'SELECT' ? 'change' : 'input';
+        const evName = (el.tagName === 'SELECT' || el.type === 'checkbox') ? 'change' : 'input';
         el.addEventListener(evName, function() {
           if (el === F.rating) {
             const sp = ratingMap.get(String(F.rating.value));
@@ -1626,14 +2643,26 @@ DCF_SCRIPT = r"""
             if (rec) rec.ai_scenarios = activeDualData;
             if (activeDualData.consensus_today) applyTodayDataObject(activeDualData.consensus_today);
             if (Array.isArray(activeDualData.models) && activeDualData.models[0]) {
-              const neu = activeDualData.models[0].scenarios && activeDualData.models[0].scenarios.neutral;
+              const m0 = activeDualData.models[0];
+              if (m0.lifecycle_stage) setLifecycleStage(m0.lifecycle_stage, false);
+              const neu = m0.scenarios && m0.scenarios.neutral;
               if (neu) {
                 if (F.horizon) F.horizon.value = String(neu.horizon_years || 6);
-                if (F.y1_g) F.y1_g.value = Number(neu.y1_ebit_growth_pct).toFixed(1);
-                if (F.y2_g) F.y2_g.value = Number(neu.y2_ebit_growth_pct).toFixed(1);
-                if (F.y3_g) F.y3_g.value = Number(neu.y3_to_n_ebit_growth_pct).toFixed(1);
-                if (F.reinv) F.reinv.value = Number(neu.reinvestment_rate_pct).toFixed(1);
-                if (F.term_g) F.term_g.value = Number(neu.terminal_growth_pct).toFixed(2);
+                const g1 = neu.y1_rev_growth_pct != null ? neu.y1_rev_growth_pct : neu.y1_ebit_growth_pct;
+                const g2 = neu.y2_rev_growth_pct != null ? neu.y2_rev_growth_pct : neu.y2_ebit_growth_pct;
+                const g3 = neu.y3_rev_growth_pct != null ? neu.y3_rev_growth_pct : neu.y3_to_n_ebit_growth_pct;
+                if (F.y1_g && g1 != null) F.y1_g.value = Number(g1).toFixed(1);
+                if (F.y2_g && g2 != null) F.y2_g.value = Number(g2).toFixed(1);
+                if (F.y3_g && g3 != null) F.y3_g.value = Number(g3).toFixed(1);
+                if (F.target_margin && neu.target_ebit_margin_pct != null) F.target_margin.value = Number(neu.target_ebit_margin_pct).toFixed(1);
+                if (F.stc && neu.sales_to_capital != null) F.stc.value = Number(neu.sales_to_capital).toFixed(2);
+                if (F.term_roic && neu.terminal_roic_pct != null) F.term_roic.value = Number(neu.terminal_roic_pct).toFixed(1);
+                if (F.tax_marg && neu.terminal_tax_rate_pct != null) F.tax_marg.value = Number(neu.terminal_tax_rate_pct).toFixed(1);
+                if (F.term_g && neu.terminal_growth_pct != null) F.term_g.value = Number(neu.terminal_growth_pct).toFixed(2);
+                if (neu.fade_beta != null) activeFadeWacc = Boolean(neu.fade_beta);
+                if (neu.terminal_beta != null) activeTermBeta = Number(neu.terminal_beta);
+                if (neu.terminal_spread_pct != null) activeTermSpread = Number(neu.terminal_spread_pct);
+                if (neu.terminal_debt_weight_pct != null) activeTermDw = Number(neu.terminal_debt_weight_pct);
               }
             }
             if (Array.isArray(res.archive)) {
@@ -1646,6 +2675,7 @@ DCF_SCRIPT = r"""
             }
             renderCompanyStrip();
             renderCompanyBanner();
+            syncDcfVisibility();
             renderDualModels();
             renderAll();
             if (window.__sptNotifyCompanyAnalysisChanged) {
@@ -1690,6 +2720,7 @@ DCF_SCRIPT = r"""
                 if (rec) rec.ai_scenarios = activeDualData;
                 if (Array.isArray(res.archive)) savedDcfArchive = res.archive.slice();
                 else upsertLocalDcfArchive(activeDualData);
+                syncDcfVisibility();
                 if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
                 setStatusPills({ info: (isPl ? 'Zapisano model DCF: ' : 'Saved DCF snapshot: ') + (activeDualData.saved_at || '') });
                 return;
@@ -1712,25 +2743,38 @@ DCF_SCRIPT = r"""
             saved_at: nowIso,
             manual_snapshot: {
               today: {
+                lifecycle_stage: inp.lifecycle_stage,
                 current_price: inp.current_price,
                 market_cap_m: inp.market_cap_m,
                 total_debt_m: inp.total_debt_m,
                 cash_m: inp.cash_m,
+                revenue_ttm_m: inp.revenue_ttm_m,
+                ebit_margin_ttm_pct: inp.ebit_margin_ttm_pct,
                 ebit_ttm_m: inp.ebit_ttm_m,
                 effective_tax_rate_pct: inp.effective_tax_rate_pct,
+                marginal_tax_rate_pct: inp.marginal_tax_rate_pct,
+                nol_carryforward_m: inp.nol_carryforward_m,
                 beta: inp.beta,
                 rf_pct: inp.rf_pct,
                 erp_pct: inp.erp_pct,
                 credit_rating: inp.credit_rating,
                 credit_spread_pct: inp.spread_pct,
-                reinvestment_rate_pct: inp.reinv_pct
+                sales_to_capital: inp.sales_to_capital
               },
               scenario: {
                 horizon_years: inp.horizon_years,
-                y1_ebit_growth_pct: inp.y1_g,
-                y2_ebit_growth_pct: inp.y2_g,
-                y3_to_n_ebit_growth_pct: inp.y3_g,
-                terminal_growth_pct: inp.term_g
+                y1_rev_growth_pct: inp.y1_g,
+                y2_rev_growth_pct: inp.y2_g,
+                y3_rev_growth_pct: inp.y3_g,
+                target_ebit_margin_pct: inp.target_ebit_margin_pct,
+                sales_to_capital: inp.sales_to_capital,
+                terminal_growth_pct: inp.term_g,
+                terminal_roic_pct: inp.terminal_roic_pct,
+                fade_beta: inp.fade_beta,
+                fade_wacc: inp.fade_wacc,
+                terminal_beta: inp.terminal_beta,
+                terminal_spread_pct: inp.terminal_spread_pct,
+                terminal_debt_weight_pct: inp.terminal_debt_weight_pct
               },
               valuation: {
                 intrinsic_value: val.iv,
@@ -1743,8 +2787,23 @@ DCF_SCRIPT = r"""
           const rec = catalogMap.get(activeSymbol);
           if (rec) rec.ai_scenarios = snap;
           upsertLocalDcfArchive(snap);
+          syncDcfVisibility();
           if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
           setStatusPills({ info: (isPl ? 'Zapisano model DCF: ' : 'Saved DCF snapshot: ') + nowIso });
+        });
+      }
+
+      if (deleteBtn) {
+        deleteBtn.addEventListener('click', async function() {
+          const sym = activeSymbol;
+          if (!sym) return;
+          if (!IS_DEMO && window.pywebview && window.pywebview.api && window.pywebview.api.delete_dcf_analysis) {
+            const res = await window.pywebview.api.delete_dcf_analysis(sym, '');
+            if (res && res.ok && Array.isArray(res.archive)) savedDcfArchive = res.archive.slice();
+          }
+          window.__sptDcf.deleteLocalBySymbol(sym);
+          if (window.__sptNotifyCompanyAnalysisChanged) window.__sptNotifyCompanyAnalysisChanged();
+          setStatusPills({});
         });
       }
 
@@ -1782,6 +2841,17 @@ DCF_SCRIPT = r"""
           const sc = (key === activeSymbol ? activeDualData : rec.ai_scenarios) || null;
           const ccy = (sc && sc.currency) || inp.currency || 'USD';
           const px = Number(inp.current_price || 0);
+          const saved = hasSavedDcf(sc);
+          if (!saved) {
+            return {
+              saved: false,
+              iv: null,
+              price: px,
+              upsidePct: null,
+              currency: ccy,
+              savedAt: ''
+            };
+          }
           let iv = null;
           let upside = null;
           let savedAt = (sc && sc.saved_at) || '';
@@ -1796,7 +2866,7 @@ DCF_SCRIPT = r"""
             upside = sc.models[0].scenarios.neutral.valuation.upside_pct;
           }
           return {
-            saved: Boolean(savedAt),
+            saved: true,
             iv: iv,
             price: px,
             upsidePct: upside,
@@ -1815,7 +2885,9 @@ DCF_SCRIPT = r"""
           if (rec) rec.ai_scenarios = null;
           if (key === activeSymbol) {
             activeDualData = null;
-            renderDualModels();
+            manualEntryOpen = false;
+            lastComputedVal = null;
+            syncDcfVisibility();
           }
         }
       };

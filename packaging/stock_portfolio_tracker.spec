@@ -58,7 +58,7 @@ elif sys.platform == "darwin":
         "Security",
         "UniformTypeIdentifiers",
     ]
-    collect_packages = ("webview", "tkinterdnd2", "plotly", "yfinance", "certifi", "tzdata")
+    collect_packages = ("webview", "plotly", "yfinance", "certifi", "tzdata")
 else:
     platform_hidden = []
     collect_packages = ("webview", "tkinterdnd2", "plotly", "yfinance", "certifi", "tzdata")
@@ -70,7 +70,7 @@ hiddenimports = [
     "tkinter.ttk",
     "tkinter.filedialog",
     "tkinter.messagebox",
-    "tkinterdnd2",
+    *(["tkinterdnd2"] if sys.platform != "darwin" else []),
     "openpyxl",
     "pyarrow",
     "yfinance",
@@ -87,7 +87,10 @@ for package in collect_packages:
         binaries += pkg_binaries
         hiddenimports += pkg_hidden
     except Exception:
-        datas += collect_data_files(package)
+        try:
+            datas += collect_data_files(package)
+        except Exception:
+            pass
 
 if sys.platform == "win32":
     import webview as _webview_mod

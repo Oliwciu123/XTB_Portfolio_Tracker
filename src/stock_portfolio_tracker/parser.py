@@ -36,6 +36,7 @@ POSITIONS_FILENAME_RE = re.compile(
     r"(closed.?positions?|open.?positions?|pozycje.?zamkni)",
     re.IGNORECASE,
 )
+_TAX_EXEMPT_ACCOUNT_RE = re.compile(r"(?:^|[^A-Z0-9])(IKE|IKZE)(?:[^A-Z0-9]|$)", re.IGNORECASE)
 
 # Header cell text (lowercased) → canonical field name.
 HEADER_ALIASES = {
@@ -460,6 +461,18 @@ def _find_transaction_header(
     )
 
 
+def _is_tax_exempt_account(path: Path, rows: list[list[object]], scan_until: int) -> bool:
+    """Detect Polish tax-exempt retirement accounts (IKE / IKZE) from path or preamble."""
+    if _TAX_EXEMPT_ACCOUNT_RE.search(path.name) or _TAX_EXEMPT_ACCOUNT_RE.search(path.parent.name):
+        return True
+    for row in rows[: max(scan_until, 0)]:
+        for col_idx in range(len(row)):
+            text = _cell(row, col_idx)
+            if text and _TAX_EXEMPT_ACCOUNT_RE.search(text):
+                return True
+    return False
+
+
 def _currency_hint_from_path(path: Path) -> str | None:
     name = path.name.upper()
     # Prefer explicit currency tokens; IKE/IKZE cash is PLN.
@@ -610,6 +623,7 @@ def _parse_metadata(
         "margin": margin,
         "free_margin": free_margin,
         "export_date": export_date,
+        "tax_exempt": _is_tax_exempt_account(path, rows, scan_until),
     }
 
 

@@ -206,3 +206,61 @@ def test_ui_prefs_recent_zip_and_start_screen_rendering(tmp_path: Path, monkeypa
     # Clearing removes recent ZIP cleanly
     i18n.clear_last_zip()
     assert i18n.get_valid_last_zip() is None
+
+
+def test_frameless_desktop_chrome_and_window_controls():
+    from stock_portfolio_tracker.desktop import _DESKTOP_START_HTML, _LiveReportBridge
+
+    # Custom integrated frameless titlebar is present in Start Screen HTML
+    assert "win-chrome-bar" in _DESKTOP_START_HTML
+    assert "pywebview-drag-region" in _DESKTOP_START_HTML
+    assert "window_minimize" in _DESKTOP_START_HTML
+    assert "window_toggle_maximize" in _DESKTOP_START_HTML
+    assert "window_close" in _DESKTOP_START_HTML
+
+    class DummyWindow:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def minimize(self) -> None:
+            self.calls.append("minimize")
+
+        def maximize(self) -> None:
+            self.calls.append("maximize")
+
+        def restore(self) -> None:
+            self.calls.append("restore")
+
+        def destroy(self) -> None:
+            self.calls.append("destroy")
+
+    bridge = _LiveReportBridge(html_path=Path("."), currency="pln")
+    win = DummyWindow()
+    bridge.set_window(win)
+
+    assert bridge.window_minimize() == {"ok": True}
+    assert bridge.window_toggle_maximize() == {"ok": True, "maximized": True}
+    assert bridge.window_toggle_maximize() == {"ok": True, "maximized": False}
+    assert bridge.window_close() == {"ok": True}
+    assert win.calls == ["minimize", "maximize", "restore", "destroy"]
+
+
+def test_polish_metric_definitions_and_indicator_guides_are_fully_localized():
+    from stock_portfolio_tracker.definitions import (
+        METRIC_DEFINITIONS,
+        METRIC_DEFINITIONS_PL,
+        definitions_json_map,
+    )
+
+    # Every defined metric key must have a complete Polish translation
+    assert set(METRIC_DEFINITIONS.keys()) == set(METRIC_DEFINITIONS_PL.keys())
+    pl_map = definitions_json_map("pl")
+    en_map = definitions_json_map("en")
+    assert pl_map["nav"]["title"] == "Wartość aktywów netto portfela (NAV)"
+    assert "Gotówka powiększona" in str(pl_map["nav"]["summary"])
+    assert "Sharpe" in str(pl_map["sharpe"]["title"])
+    assert pl_map["pit38_total_tax"]["title"] == "Łączny podatek PIT-38 do zapłaty"
+    assert en_map["nav"]["title"] == "Portfolio Net Asset Value (NAV)"
+    for key in METRIC_DEFINITIONS:
+        assert pl_map[key]["summary"] != en_map[key]["summary"]
+        assert pl_map[key]["explanation"] != en_map[key]["explanation"]
