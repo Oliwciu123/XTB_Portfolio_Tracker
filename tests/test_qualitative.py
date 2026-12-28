@@ -542,6 +542,18 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
         assert page.locator('[data-qual-sum="product"]').is_visible()
         assert page.locator('[data-qual-sum="environment"]').is_visible()
 
+        # Verify Results-First progressive disclosure: rationales hidden by default until clicking "Show rationale"
+        assert page.locator("#qual-rationale-toggle").is_visible()
+        assert page.locator("#qual-summary-box").is_hidden()
+        assert page.locator(".qual-crit-meta").first.is_hidden()
+        page.locator("#qual-rationale-toggle").click()
+        page.wait_for_timeout(120)
+        assert page.locator("#qual-summary-box").is_visible()
+        assert page.locator(".qual-crit-meta").first.is_visible()
+        page.locator("#qual-rationale-toggle").click()
+        page.wait_for_timeout(120)
+        assert page.locator("#qual-summary-box").is_hidden()
+
         # Demo KO.US has dual-model Neon vs Opus comparison + disagreements panel + saved date inside #qual only
         ko_chip = page.locator('#ca-company-strip .co-chip[data-ca-sym="KO.US"]')
         if ko_chip.count():
@@ -623,6 +635,7 @@ def test_playwright_soft_analysis_tab_scoring_bilingual_and_radar(tmp_path: Path
         page.locator("#ca-tile-qual").click()
         page.wait_for_timeout(200)
         assert page.locator("#qual-lang-select").count() == 0
+        assert "Pokaż uzasadnienie" in page.locator("#qual-rationale-toggle").inner_text()
         crit_text = page.locator("#qual-criteria-wrap").inner_text()
         assert "Spółka wydaje coraz więcej na R&D" in crit_text
         assert "Spółka działa w warunkach bliskich monopolu" in crit_text

@@ -1,4 +1,4 @@
-"""Tests for Damodaran DCF math, WACC, tax convergence, Monte Carlo, AI scenarios & Playwright UI."""
+"""Tests for Intrinsic Value (Operating FCFF & Financial Equity), WACC/CAPM, Monte Carlo, Dual-AI & Playwright UI."""
 
 from __future__ import annotations
 
@@ -812,6 +812,54 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
         # 3x3 sensitivity matrices present in BOTH model columns + live calculator (>= 27 cells)
         assert page.locator(".dcf-sens-cell").count() >= 27
 
+        # Verify Results-First progressive disclosure: rationales hidden by default until clicking "Show rationale"
+        assert page.locator("#dcf-rationale-toggle").is_visible()
+        assert page.locator("#dcf-cons-reasons").is_hidden()
+        assert page.locator(".dcf-sc-arg").first.is_hidden()
+        page.locator("#dcf-rationale-toggle").click()
+        page.wait_for_timeout(120)
+        assert page.locator("#dcf-cons-reasons").is_visible()
+        assert page.locator(".dcf-sc-arg").first.is_visible()
+        page.locator("#dcf-rationale-toggle").click()
+        page.wait_for_timeout(120)
+        assert page.locator("#dcf-cons-reasons").is_hidden()
+
+        # Select JPM.US (Financial Institution — Commercial Bank) -> strict Equity-only UI (NO WACC/EV/ROIC/FCFF)
+        jpm_chip = page.locator('#ca-company-strip .co-chip[data-ca-sym="JPM.US"]')
+        assert jpm_chip.count() == 1
+        jpm_chip.click()
+        page.wait_for_timeout(180)
+        assert page.locator("#dcf-out-ke").is_visible()
+        assert page.locator("#dcf-out-pb").is_visible()
+        assert page.locator("#dcf-out-wacc").count() == 0
+        assert page.locator("#dcf-out-ev").count() == 0
+        assert page.locator("#dcf-fin-crosscheck").is_visible()
+        assert page.locator("#dcf-fin-calc").is_visible()
+        assert page.locator("#dcf-corp-calc").is_hidden()
+        assert page.locator(".dcf-sens-table.is-5x5 .dcf-sens-cell").count() >= 75
+        assert page.locator("#dcf-gate-rationale").is_hidden()
+        page.locator('[data-dcf-rat="fin_gate"]').click()
+        page.wait_for_timeout(100)
+        assert page.locator("#dcf-gate-rationale").is_visible()
+        # Increasing Terminal ROE raises Financial Institution Intrinsic Value
+        jpm_iv_before = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        page.fill("#fin-term-roe", "17.5")
+        jpm_iv_after = float(page.locator("#dcf-out-iv").inner_text().split()[0].replace(",", ""))
+        assert jpm_iv_after > jpm_iv_before
+        # Verify Editorial Dark Mode uses Warm Espresso & Champagne Gold (zero legacy purple/slate-navy)
+        page.locator("#theme-toggle-btn").click()
+        page.wait_for_timeout(150)
+        chip_bg = page.evaluate(
+            "() => getComputedStyle(document.querySelector('#ca-company-strip .co-chip.active')).backgroundImage"
+        )
+        assert "gradient" not in chip_bg
+        picker_bg = page.evaluate(
+            "() => getComputedStyle(document.querySelector('.co-picker-bar')).backgroundColor"
+        )
+        assert picker_bg != "rgb(19, 28, 46)"
+        page.locator("#theme-toggle-btn").click()
+        page.wait_for_timeout(100)
+
         # Select KO.US via unified company strip and verify Today's Data discrepancy panel + 1-click pick
         ko_chip = page.locator('#ca-company-strip .co-chip[data-ca-sym="KO.US"]')
         if ko_chip.count():
@@ -897,3 +945,271 @@ def test_playwright_dcf_tab_interactive_valuation_and_monte_carlo(tmp_path: Path
 
         assert not errors, f"DCF tab JS errors: {errors}"
         browser.close()
+
+
+def test_financial_classification_gate_and_hard_prohibitions():
+    bank = dcf.classify_financial_institution(
+        sector="Financial Services",
+        industry="Banks—Diversified",
+        company_name="JPMorgan Chase",
+        symbol="JPM.US",
+    )
+    assert bank["is_financial"] is True
+    assert bank["entity_type"] == "commercial_bank"
+    assert bank["valuation_approach"] == "equity_only"
+
+    insurer = dcf.classify_financial_institution(
+        sector="Financial Services", industry="Insurance—Property & Casualty", symbol="PZU.WA"
+    )
+    assert insurer["is_financial"] is True
+    assert insurer["entity_type"] == "insurer"
+
+    broker = dcf.classify_financial_institution(
+        sector="Financial Services", industry="Capital Markets", symbol="XTB.WA"
+    )
+    assert broker["is_financial"] is True
+    assert broker["entity_type"] == "investment_bank_broker"
+
+    neobank = dcf.classify_financial_institution(
+        sector="Financial Services",
+        industry="Credit Services",
+        company_name="Nu Holdings",
+        symbol="NU",
+    )
+    assert neobank["is_financial"] is True
+    assert neobank["entity_type"] == "balance_sheet_fintech"
+    assert neobank["recommended_model"] == "multistage_fintech"
+
+    asset_mgr = dcf.classify_financial_institution(
+        sector="Financial Services", industry="Asset Management", symbol="BLK"
+    )
+    assert asset_mgr["entity_type"] == "asset_manager_fee"
+    assert asset_mgr["is_financial"] is False
+
+    tech = dcf.classify_financial_institution(
+        sector="Technology", industry="Semiconductors", symbol="NVDA.US"
+    )
+    assert tech["is_financial"] is False
+    assert tech["entity_type"] == "non_financial"
+
+
+def test_financial_equity_clean_surplus_consistency_buyback_test_and_5x5_sensitivity():
+    today_bank = {
+        "entity_type": "commercial_bank",
+        "valuation_model": "excess_return",
+        "current_price": 80.0,
+        "market_cap_m": 8000.0,
+        "diluted_shares_m": 100.0,
+        "book_value_m": 10000.0,  # Trading below book: P/B = 0.80x
+        "tangible_book_value_m": 9000.0,
+        "net_income_ttm_m": 1200.0,
+        "normalized_roe_pct": 12.0,
+        "current_capital_ratio_pct": 15.0,
+        "target_capital_ratio_pct": 13.0,
+        "rwa_m": 50000.0,  # Excess capital = 2% * 50,000 = +1,000M
+        "total_payout_ratio_pct": 60.0,
+        "dividend_yield_pct": 4.0,
+        "beta_e": 1.00,
+        "rf_pct": 4.0,
+        "erp_pct": 5.0,
+        "crp_pct": 0.0,  # Direct CAPM k_e = 4.0 + 1.0 * 5.0 = 9.0%
+    }
+    sc_base = {
+        "horizon_years": 5,
+        "y1_roe_pct": 12.0,
+        "y2_roe_pct": 12.0,
+        "y3_roe_pct": 12.0,
+        "terminal_roe_pct": 12.0,
+        "explicit_payout_ratio_pct": 60.0,
+        "terminal_growth_pct": 3.0,
+        "include_capital_adj": True,
+    }
+
+    er_res = dcf.compute_financial_equity_model(
+        today_bank, {**sc_base, "valuation_model": "excess_return"}
+    )
+    ddm_res = dcf.compute_financial_equity_model(today_bank, {**sc_base, "valuation_model": "ddm"})
+    fcfe_res = dcf.compute_financial_equity_model(
+        today_bank, {**sc_base, "valuation_model": "reg_fcfe"}
+    )
+
+    # Hard prohibitions: zero corporate EV/WACC/ROIC/FCFF keys
+    for banned in ("ev_m", "wacc_pct", "wacc_terminal_pct", "terminal_reinv_rate_pct"):
+        assert banned not in er_res
+    assert er_res["compliance"]["no_ev_wacc_roic"] is True
+    assert er_res["compliance"]["no_hamada_beta"] is True
+    assert er_res["compliance"]["consistent_g_roe_retention"] is True
+
+    # Clean Surplus accounting identity: Excess Return == DDM == Regulatory FCFE to the cent!
+    assert er_res["ke_pct"] == pytest.approx(9.0, abs=1e-3)
+    assert er_res["excess_capital_m"] == pytest.approx(1000.0, abs=0.1)
+    assert er_res["intrinsic_value"] == pytest.approx(ddm_res["intrinsic_value"], abs=0.05)
+    assert er_res["intrinsic_value"] == pytest.approx(fcfe_res["intrinsic_value"], abs=0.05)
+    assert er_res["intrinsic_value"] == pytest.approx(er_res["aux_intrinsic_value"], abs=0.05)
+
+    # Fair P/B = (12% - 3%) / (9% - 3%) = 1.50x; P/B = 0.80x -> buyback yield = 12% / 0.80 = 15% > 9% k_e
+    cc = er_res["cross_check"]
+    assert cc["current_pb"] == pytest.approx(0.80, abs=0.01)
+    assert cc["fair_pb"] == pytest.approx(1.50, abs=0.01)
+    assert cc["below_book"] is True
+    assert cc["buyback_yield_pct"] == pytest.approx(15.0, abs=0.1)
+    assert cc["buyback_accretive"] is True
+    # Reverse-engineered implied ROE = 0.80 * (9% - 3%) + 3% = 7.8%
+    assert cc["implied_roe_pct"] == pytest.approx(7.8, abs=0.05)
+
+    # Multi-stage fintech with capital shortfall lockout and dilution
+    fintech = dcf.compute_financial_equity_model(
+        {**today_bank, "entity_type": "balance_sheet_fintech", "excess_capital_m": -500.0},
+        {
+            "valuation_model": "multistage_fintech",
+            "horizon_years": 8,
+            "y1_roe_pct": -4.0,
+            "y2_roe_pct": 4.0,
+            "y3_roe_pct": 10.0,
+            "terminal_roe_pct": 14.0,
+            "explicit_payout_ratio_pct": 0.0,
+            "terminal_growth_pct": 3.0,
+            "shortfall_lockout_years": 3,
+            "share_dilution_pct": 10.0,
+        },
+    )
+    assert fintech["schedule"][0]["payout_ratio_pct"] == 0.0
+    assert fintech["schedule"][2]["payout_ratio_pct"] == 0.0
+    assert fintech["capital_adj_applied_m"] == 0.0  # No double counting with shortfall lockout
+    assert fintech["effective_shares_m"] == pytest.approx(110.0, abs=0.1)
+
+    # 5x5 Sensitivity Grid monotonicity (k_e rows vs ROE_term cols)
+    sens = dcf.compute_financial_sensitivity_5x5(today_bank, sc_base)
+    assert len(sens["ke_values"]) == 5
+    assert len(sens["roe_values"]) == 5
+    assert sens["matrix"][4][2]["iv"] < sens["matrix"][0][2]["iv"]  # Higher k_e -> lower IV
+    assert sens["matrix"][2][4]["iv"] > sens["matrix"][2][0]["iv"]  # Higher ROE -> higher IV
+
+
+def test_dual_ai_routes_financial_institution_and_has_zero_damodaran_mentions(
+    monkeypatch, tmp_path: Path
+):
+    captured_prompts: list[str] = []
+
+    def fake_run_agy(prompt: str, *, model: str, json_schema=None, timeout: int = 360, **kwargs):
+        captured_prompts.append(prompt)
+        is_neon = "neon" in model
+        return {
+            "model": model,
+            "text": "",
+            "structured_output": {
+                "entity_type": "commercial_bank",
+                "valuation_model": "excess_return",
+                "classification_gate": {
+                    "debt_is_raw_material": True,
+                    "financial_assets_mtm": True,
+                    "capital_regulated": True,
+                    "capex_wc_ebit_meaningless": True,
+                    "classification_rationale": "Deposits are operational funding under CET1 regulation.",
+                    "model_rationale": "Excess Return matches ROE spread over k_e.",
+                },
+                "today_data": {
+                    "current_price": 200.0,
+                    "market_cap_m": 570000.0,
+                    "book_value_m": 340000.0,
+                    "tangible_book_value_m": 285000.0,
+                    "net_income_ttm_m": 51000.0,
+                    "normalized_roe_pct": 15.2 if is_neon else 13.4,  # Intentional discrepancy
+                    "current_capital_ratio_pct": 15.3,
+                    "target_capital_ratio_pct": 13.5,
+                    "rwa_m": 1750000.0,
+                    "total_payout_ratio_pct": 62.0,
+                    "dividend_yield_pct": 2.3,
+                    "beta_e": 1.08 if is_neon else 1.25,  # Intentional discrepancy
+                    "rf_pct": 4.25,
+                    "erp_pct": 4.23,
+                    "crp_pct": 0.0,
+                },
+                "scenarios": {
+                    "bear": {
+                        "label": "Bearish",
+                        "horizon_years": 5,
+                        "y1_roe_pct": 11.5,
+                        "y2_roe_pct": 11.0,
+                        "y3_roe_pct": 10.8,
+                        "terminal_roe_pct": 10.5,
+                        "explicit_payout_ratio_pct": 50.0,
+                        "terminal_growth_pct": 2.0,
+                        "probability_pct": 25.0,
+                        "horizon_rationale": "Credit downturn.",
+                        "assumptions_rationale": "Higher LLP.",
+                        "key_drivers": ["Higher LLP"],
+                    },
+                    "neutral": {
+                        "label": "Neutral",
+                        "horizon_years": 6,
+                        "y1_roe_pct": 14.5,
+                        "y2_roe_pct": 14.0,
+                        "y3_roe_pct": 13.8,
+                        "terminal_roe_pct": 13.5,
+                        "explicit_payout_ratio_pct": 62.0,
+                        "terminal_growth_pct": 2.8,
+                        "probability_pct": 55.0,
+                        "horizon_rationale": "Normalized cycle.",
+                        "assumptions_rationale": "Durable franchise.",
+                        "key_drivers": ["Deposit moat"],
+                    },
+                    "bull": {
+                        "label": "Bullish",
+                        "horizon_years": 7,
+                        "y1_roe_pct": 16.0,
+                        "y2_roe_pct": 15.8,
+                        "y3_roe_pct": 15.5,
+                        "terminal_roe_pct": 15.0,
+                        "explicit_payout_ratio_pct": 68.0,
+                        "terminal_growth_pct": 3.2,
+                        "probability_pct": 20.0,
+                        "horizon_rationale": "Fee expansion.",
+                        "assumptions_rationale": "Operating leverage.",
+                        "key_drivers": ["IB fees"],
+                    },
+                },
+                "most_likely_scenario": "neutral",
+                "probability_rationale": "Balanced base outlook.",
+                "market_gap_explanation": "Market prices conservative normalized ROE.",
+                "key_risks": ["Credit cycle", "Capital rules"],
+                "quarterly_watch_metrics": ["NIM", "LLP", "CET1"],
+            },
+            "sources": [{"title": "Bank 10-K", "url": "https://sec.gov/bank"}],
+        }
+
+    from stock_portfolio_tracker import financial_valuation
+
+    monkeypatch.setattr(financial_valuation, "run_agy_prompt", fake_run_agy)
+    res = dcf.generate_dcf_dual_ai(
+        {
+            "symbol": "JPM.US",
+            "company_name": "JPMorgan Chase",
+            "sector": "Financial Services",
+            "industry": "Banks—Diversified",
+            "current_price": 200.0,
+            "market_cap_m": 570000.0,
+        },
+        language="pl",
+        provider="agy",
+    )
+    assert res["valuation_approach"] == "equity_only"
+    assert res["entity_type"] == "commercial_bank"
+    assert len(res["models"]) == 2
+    assert len(res["models"][0]["sensitivity"]["ke_values"]) == 5
+    diff_fields = {d["field"] for d in res["today_discrepancies"]}
+    assert "normalized_roe_pct" in diff_fields
+    assert "beta_e" in diff_fields
+
+    # Assert zero Damodaran branding in AI prompts and generated EN/PL HTML reports
+    for p in captured_prompts:
+        assert "damodaran" not in p.lower()
+    market = MarketData.from_examples(EXAMPLES)
+    en_html = generate_report(
+        EXAMPLES, tmp_path / "en", market_data=market, refresh_latest=False, language="en"
+    ).read_text(encoding="utf-8")
+    pl_html = generate_report(
+        EXAMPLES, tmp_path / "pl", market_data=market, refresh_latest=False, language="pl"
+    ).read_text(encoding="utf-8")
+    assert "damodaran" not in en_html.lower()
+    assert "damodaran" not in pl_html.lower()

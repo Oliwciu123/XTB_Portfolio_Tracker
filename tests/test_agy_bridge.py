@@ -205,7 +205,7 @@ def test_chat_dcf_and_qualitative_route_cleanly_through_agy_provider(monkeypatch
     mock_dcf = {
         "recommended_horizon_years": 7,
         "horizon_rationale": "Solid runway.",
-        "methodology_notes": "Damodaran fade.",
+        "methodology_notes": "Lifecycle growth fade.",
         "scenarios": {
             "bear": {
                 "label": "Bear",

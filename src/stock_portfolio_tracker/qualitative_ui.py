@@ -862,6 +862,7 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
         if is_pl
         else "AI Audit: Gemini 4 Neon XHigh + Opus 5.5"
     )
+    rat_btn_lbl = "Pokaż uzasadnienie" if is_pl else "Show rationale"
     del_btn_lbl = "Usuń analizę" if is_pl else "Delete analysis"
 
     return (
@@ -873,6 +874,7 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
         "<span class='qual-date-pill' id='qual-saved-date-pill' hidden></span>"
         "</div>"
         "<div class='dcf-topbar-right'>"
+        f"<button type='button' id='qual-rationale-toggle' class='rationale-toggle-btn' aria-expanded='false' hidden>{html_lib.escape(rat_btn_lbl)}</button>"
         f"<button type='button' id='qual-ai-btn' class='dcf-ai-btn'>{html_lib.escape(ai_btn_lbl)}</button>"
         f"<button type='button' id='qual-save-btn' class='qual-save-btn'>{t('qual_save')}</button>"
         f"<button type='button' id='qual-delete-btn' class='ca-mon-btn is-del' hidden>{html_lib.escape(del_btn_lbl)}</button>"
@@ -899,16 +901,16 @@ def render_qualitative_section_html(qual_catalog: dict[str, Any], *, language: s
 
 
 QUAL_SCRIPT = r"""
-    // Shared Company Logo Badge Helper (Clearbit HD logo -> Google Favicon -> crisp gradient monogram)
+    // Shared Company Logo Badge Helper (Clearbit HD logo -> Google Favicon -> Editorial monochrome monogram)
     function buildCompanyLogoHtml(sym, domain, large) {
       const root = String(sym || '?').split('.')[0].replace(/[^A-Z0-9]/gi, '').slice(0, 4) || '?';
       const palette = [
-        'linear-gradient(135deg,#4f46e5,#0284c7)',
-        'linear-gradient(135deg,#059669,#0d9488)',
-        'linear-gradient(135deg,#db2777,#7c3aed)',
-        'linear-gradient(135deg,#d97706,#ea580c)',
-        'linear-gradient(135deg,#0891b2,#2563eb)',
-        'linear-gradient(135deg,#e11d48,#9333ea)'
+        '#1D2631',
+        '#8E6D3B',
+        '#3A6B5C',
+        '#6E6150',
+        '#9A5A46',
+        '#4C5E70'
       ];
       let h = 0;
       for (let i = 0; i < root.length; i++) h = (h * 31 + root.charCodeAt(i)) % 997;
@@ -953,6 +955,7 @@ QUAL_SCRIPT = r"""
       const customInp = document.getElementById('qual-custom-ticker');
       const addBtn = document.getElementById('qual-add-btn');
       const aiBtn = document.getElementById('qual-ai-btn');
+      const ratToggleBtn = document.getElementById('qual-rationale-toggle');
       const saveBtn = document.getElementById('qual-save-btn');
       const deleteBtn = document.getElementById('qual-delete-btn');
       const statusBar = document.getElementById('qual-status-bar');
@@ -977,6 +980,8 @@ QUAL_SCRIPT = r"""
       let activeEvidence = {};
       let activeEval = null;
       let manualQualOpen = false;
+      let qualShowRationale = false;
+      const openCritRationales = new Set();
       let activeQualView = 'scorecard';
       let savedQualArchive = Array.isArray(QUAL_DATA.saved_archive) ? QUAL_DATA.saved_archive.slice() : [];
       let savedDcfArchive = (typeof DCF_DATA !== 'undefined' && DCF_DATA && Array.isArray(DCF_DATA.saved_archive))
@@ -1001,6 +1006,14 @@ QUAL_SCRIPT = r"""
         if (emptyStateEl) emptyStateEl.hidden = showContent;
         if (saveBtn) saveBtn.hidden = !showContent;
         if (deleteBtn) deleteBtn.hidden = !hasAnalysis;
+        if (ratToggleBtn) {
+          ratToggleBtn.hidden = !showContent;
+          ratToggleBtn.setAttribute('aria-expanded', qualShowRationale ? 'true' : 'false');
+          ratToggleBtn.classList.toggle('is-open', qualShowRationale);
+          ratToggleBtn.textContent = qualShowRationale
+            ? (isPl ? 'Ukryj uzasadnienie' : 'Hide rationale')
+            : (isPl ? 'Pokaż uzasadnienie' : 'Show rationale');
+        }
         if (savedDatePill) {
           const stamp = activeEval && (activeEval.saved_at || activeEval.updated_at);
           if (hasAnalysis && stamp) {
@@ -1427,11 +1440,11 @@ QUAL_SCRIPT = r"""
         const polyPts = axes.map(function(a) {
           return pt(a.ang, R * Math.max(0.08, Math.min(1, a.ratio))).map(function(n) { return n.toFixed(1); }).join(',');
         }).join(' ');
-        svg += '<polygon points="' + polyPts + '" fill="rgba(219,39,119,0.22)" stroke="#db2777" stroke-width="2.4" stroke-linejoin="round"/>';
+        svg += '<polygon class="qual-radar-poly" points="' + polyPts + '" fill="rgba(166,130,75,0.22)" stroke="#A6824B" stroke-width="2.2" stroke-linejoin="round"/>';
         axes.forEach(function(a) {
           const p = pt(a.ang, R * Math.max(0.08, Math.min(1, a.ratio)));
-          svg += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="4.2" fill="#7c3aed" stroke="#ffffff" stroke-width="1.5"/>';
-          svg += '<text class="qual-radar-label" x="' + a.lx.toFixed(1) + '" y="' + a.ly.toFixed(1) + '" text-anchor="' + a.anchor + '" font-size="11.5" font-weight="800" fill="#1e293b">' + escHtml(a.label) + '</text>';
+          svg += '<circle class="qual-radar-dot" cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="4" fill="#A6824B" stroke="#FAF6EE" stroke-width="1.5"/>';
+          svg += '<text class="qual-radar-label" x="' + a.lx.toFixed(1) + '" y="' + a.ly.toFixed(1) + '" text-anchor="' + a.anchor + '" font-size="11.5" font-weight="700" fill="#1B1F24">' + escHtml(a.label) + '</text>';
         });
         radarSvg.innerHTML = svg;
       }
@@ -1477,13 +1490,26 @@ QUAL_SCRIPT = r"""
         const cardsHtml = diffs.map(function(d) {
           const qTxt = isPl ? (d.question_pl || d.question_en) : (d.question_en || d.question_pl);
           const curVal = items[d.id] ? Number(items[d.id].score) : Number(d.resolved_score || 0.5);
+          const isOpen = qualShowRationale || openCritRationales.has('diff_' + d.id);
+          const hasArgs = Boolean(d.neon_reason || d.opus_reason);
+          const ratBtn = hasArgs
+            ? '<button type="button" class="rationale-mini-btn' + (isOpen ? ' is-open' : '') + '" data-diff-rat="' + escHtml(d.id) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' + (isOpen ? (isPl ? 'Ukryj uzasadnienie' : 'Hide rationale') : (isPl ? 'Pokaż uzasadnienie' : 'Show rationale')) + '</button>'
+            : '';
+          const argsHtml = hasArgs
+            ? '<div class="qual-disagree-args"' + (isOpen ? '' : ' hidden') + '>' +
+                (d.neon_reason ? '<div class="qual-disagree-arg-line"><strong>Neon:</strong> ' + escHtml(d.neon_reason) + '</div>' : '') +
+                (d.opus_reason ? '<div class="qual-disagree-arg-line"><strong>Opus:</strong> ' + escHtml(d.opus_reason) + '</div>' : '') +
+              '</div>'
+            : '';
           return (
             '<div class="qual-disagree-card" data-diff-id="' + escHtml(d.id) + '">' +
               '<div class="qual-disagree-q">' + escHtml(qTxt) + '</div>' +
-              '<div class="qual-disagree-models">' +
-                '<div class="qual-disagree-mline"><span class="qual-model-chip is-neon">Neon XHigh: ' + d.neon_score + '</span><span>' + escHtml(d.neon_reason || '') + '</span></div>' +
-                '<div class="qual-disagree-mline"><span class="qual-model-chip is-opus">Opus 5.5: ' + d.opus_score + '</span><span>' + escHtml(d.opus_reason || '') + '</span></div>' +
+              '<div class="qual-disagree-scores-row">' +
+                '<span class="qual-model-chip is-neon">Neon XHigh: ' + d.neon_score + '</span>' +
+                '<span class="qual-model-chip is-opus">Opus 5.5: ' + d.opus_score + '</span>' +
+                ratBtn +
               '</div>' +
+              argsHtml +
               '<div class="qual-disagree-foot">' +
                 '<span>' + (isPl ? 'Twoja decyzja:' : 'Your decision:') + '</span>' +
                 '<div class="qual-score-btns">' +
@@ -1506,6 +1532,14 @@ QUAL_SCRIPT = r"""
         disagreeWrap.querySelectorAll('[data-diff-pick]').forEach(function(btn) {
           btn.addEventListener('click', function() {
             applyScoreChange(btn.getAttribute('data-diff-pick'), Number(btn.getAttribute('data-diff-val')));
+          });
+        });
+        disagreeWrap.querySelectorAll('[data-diff-rat]').forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            const key = 'diff_' + btn.getAttribute('data-diff-rat');
+            if (openCritRationales.has(key)) openCritRationales.delete(key);
+            else openCritRationales.add(key);
+            renderDisagreements();
           });
         });
       }
@@ -1532,9 +1566,9 @@ QUAL_SCRIPT = r"""
 
         if (pillarsCard) {
           const rows = [
-            { k: 'company', max: 10, color: '#4f46e5' },
-            { k: 'product', max: 6, color: '#059669' },
-            { k: 'environment', max: 9, color: '#db2777' }
+            { k: 'company', max: 10, color: 'var(--ed-ink-navy, #1D2631)' },
+            { k: 'product', max: 6, color: 'var(--ed-pos, #2F7D57)' },
+            { k: 'environment', max: 9, color: 'var(--ed-accent, #A6824B)' }
           ];
           pillarsCard.innerHTML = rows.map(function(r) {
             const sc = totals.pillars[r.k];
@@ -1580,7 +1614,7 @@ QUAL_SCRIPT = r"""
                     : '<span class="qual-source-link">' + escHtml(s.title || '') + '</span>';
                 }).join('') + '</div>'
               : '';
-            sumWrap.innerHTML = '<div class="qual-summary-box"><div>' + escHtml(sumTxt || '') + '</div>' + srcHtml + '</div>';
+            sumWrap.innerHTML = '<div class="qual-summary-box" id="qual-summary-box"' + (qualShowRationale ? '' : ' hidden') + '><div>' + escHtml(sumTxt || '') + '</div>' + srcHtml + '</div>';
           } else {
             sumWrap.innerHTML = '';
           }
@@ -1607,8 +1641,13 @@ QUAL_SCRIPT = r"""
             const sc = Number(entry.score);
             const srcType = entry.source_type || 'manual';
             const srcLabel = srcType === 'data' ? 'Data' : (srcType === 'web' ? 'Web' : (srcType === 'ai' ? 'AI' : 'Manual'));
-            const reasonHtml = entry.reason
-              ? '<div class="qual-crit-meta"><span class="qual-src-tag is-' + escHtml(srcType) + '">' + srcLabel + '</span><span>' + escHtml(entry.reason) + '</span></div>'
+            const hasReason = Boolean(entry.reason && String(entry.reason).trim());
+            const isRatOpen = qualShowRationale || openCritRationales.has(c.id);
+            const reasonHtml = hasReason
+              ? '<div class="qual-crit-meta"' + (isRatOpen ? '' : ' hidden') + '><span class="qual-src-tag is-' + escHtml(srcType) + '">' + srcLabel + '</span><span>' + escHtml(entry.reason) + '</span></div>'
+              : '';
+            const ratMiniBtn = hasReason
+              ? '<button type="button" class="rationale-mini-btn' + (isRatOpen ? ' is-open' : '') + '" data-crit-rat-toggle="' + escHtml(c.id) + '" aria-expanded="' + (isRatOpen ? 'true' : 'false') + '">' + (isRatOpen ? (isPl ? 'Ukryj uzasadnienie' : 'Hide rationale') : (isPl ? 'Pokaż uzasadnienie' : 'Show rationale')) + '</button>'
               : '';
             const diffBadge = entry.disagreed
               ? '<span class="qual-diff-mini">Neon ' + entry.neon_score + ' · Opus ' + entry.opus_score + '</span>'
@@ -1623,7 +1662,7 @@ QUAL_SCRIPT = r"""
                   '</div>' +
                 '</div>' +
                 '<div class="qual-crit-bottom">' +
-                  diffBadge +
+                  '<div class="qual-crit-bottom-left">' + diffBadge + ratMiniBtn + '</div>' +
                   '<div class="qual-score-btns" role="group" aria-label="Score for ' + escHtml(c.id) + '">' +
                     '<button type="button" class="qual-sbtn v-0' + (sc < 0.25 ? ' active' : '') + '" data-q-id="' + escHtml(c.id) + '" data-q-val="0">0</button>' +
                     '<button type="button" class="qual-sbtn v-05' + (sc >= 0.25 && sc < 0.75 ? ' active' : '') + '" data-q-id="' + escHtml(c.id) + '" data-q-val="0.5">0.5</button>' +
@@ -1653,6 +1692,26 @@ QUAL_SCRIPT = r"""
             applyScoreChange(btn.getAttribute('data-q-id'), Number(btn.getAttribute('data-q-val')));
           });
         });
+        critWrap.querySelectorAll('[data-crit-rat-toggle]').forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            const cid = btn.getAttribute('data-crit-rat-toggle');
+            if (!cid) return;
+            if (openCritRationales.has(cid)) openCritRationales.delete(cid);
+            else openCritRationales.add(cid);
+            renderCriteria();
+          });
+        });
+      }
+
+      if (ratToggleBtn) {
+        ratToggleBtn.addEventListener('click', function() {
+          qualShowRationale = !qualShowRationale;
+          if (!qualShowRationale) openCritRationales.clear();
+          syncQualVisibility();
+          renderHeaderAndEvidence();
+          renderDisagreements();
+          renderCriteria();
+        });
       }
 
       function setStatus(html) {
@@ -1665,6 +1724,8 @@ QUAL_SCRIPT = r"""
         activeSymbol = key;
         activeEvidence = rec.evidence || { symbol: key, company_name: key, domain: '' };
         manualQualOpen = false;
+        qualShowRationale = false;
+        openCritRationales.clear();
         const candidateEval = rec.evaluation || loadLocalFallback(key);
         activeEval = hasSavedQual(key, candidateEval) ? candidateEval : null;
         setStatus('');

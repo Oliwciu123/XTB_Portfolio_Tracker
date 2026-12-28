@@ -1,18 +1,21 @@
-"""Damodaran-grade DCF Intrinsic Value engine, correlated Monte Carlo, Yahoo autofill & AI scenarios.
+"""Proprietary Intrinsic Value engine (Operating FCFF DCF & Financial Equity Valuation), Monte Carlo, Yahoo autofill & Dual-AI research.
 
-Key corporate finance conventions:
+Key corporate finance conventions (operating companies):
 - Cost of Equity (CAPM + Country Risk): ``Ke = Rf + beta_L * (ERP + CRP)``
 - After-tax Cost of Debt uses the **marginal** statutory tax rate: ``Kd * (1 - t_marginal)``
 - WACC uses **market-value** weights (``E = Price * Shares``, ``D = Total Debt``).
-- Explicit Year 1-2 inputs accept manual forecasts (e.g. from Scrab.com / analyst consensus);
+- Explicit Year 1-2 inputs accept manual forecasts (e.g. analyst consensus);
   Years 3..N smoothly fade growth toward terminal growth (linear or exponential) and converge
   operating margin toward steady-state target margin.
 - Effective tax rate (3y normalized median clamped to ``[0%, t_marginal]``) applies in Years 1-2
-  and converges linearly to the statutory marginal tax rate by Terminal Year (with NOL carryforward).
-- Terminal Value uses Damodaran's Value-Driver formula:
+  and converges linearly to the target long-run tax rate by Terminal Year (with NOL carryforward).
+- Terminal Value uses the Value-Driver formula:
   ``Reinvestment_inf = max(0, g_inf) / ROIC_inf``,
   ``FCFF_{N+1} = NOPAT_{N+1} * (1 - Reinvestment_inf)``,
   ``TV_N = FCFF_{N+1} / (WACC - g_inf)``.
+- Financial institutions (banks, insurers, investment banks/brokers, credit fintechs/neobanks)
+  are automatically routed through the equity-only valuation engine in ``financial_valuation.py``
+  (Excess Return, DDM, Regulatory FCFE, Multi-Stage Equity) with hard bans on EV/WACC/ROIC/FCFF.
 - Monte Carlo simulation runs Cholesky-correlated stochastic draws across growth, operating margin,
   WACC, terminal growth, and reinvestment efficiency.
 """
@@ -50,16 +53,32 @@ from stock_portfolio_tracker.company_search import (
     resolve_company_domain,
     upsert_watchlist_company,
 )
+from stock_portfolio_tracker.financial_valuation import (
+    EQUITY_ONLY_ENTITY_TYPES as EQUITY_ONLY_ENTITY_TYPES,
+)
+from stock_portfolio_tracker.financial_valuation import (
+    FINANCIAL_ENTITY_TYPES,
+    FINANCIAL_VALUATION_MODELS,
+    build_demo_dual_financial_valuation,
+    classify_financial_institution,
+    compute_financial_equity_model,
+    generate_financial_dual_ai,
+    normalize_entity_type,
+    normalize_financial_model,
+)
+from stock_portfolio_tracker.financial_valuation import (
+    compute_financial_sensitivity_5x5 as compute_financial_sensitivity_5x5,
+)
 from stock_portfolio_tracker.paths import app_writable_root
 from stock_portfolio_tracker.prices import xtb_to_yahoo
 
 DCF_CACHE_TTL_SECONDS = 60 * 60 * 12  # 12 hours
 RISK_FREE_CACHE_TTL_SECONDS = 60 * 60 * 12
 
-# NYU Stern (Aswath Damodaran) 2026 S&P 500 FCFE-implied Equity Risk Premium (%)
-DAMODARAN_US_IMPLIED_ERP = 4.23
+# Implied S&P 500 FCFE Equity Risk Premium (%)
+US_IMPLIED_ERP = 4.23
 
-# Country risk profiles: CRP (Damodaran sovereign spread * equity/bond vol), statutory marginal tax,
+# Country risk profiles: CRP (sovereign spread * equity/bond vol), statutory marginal tax,
 # and fallback 10Y risk-free yield in local currency.
 COUNTRY_RISK_PROFILES: dict[str, dict[str, Any]] = {
     "US": {
@@ -182,7 +201,7 @@ def sector_peer_tax_rate(sector: str, country_code: str = "US") -> float:
     return round(max(min(15.0, stat_rate), min(stat_rate, scaled)), 1)
 
 
-# Damodaran large-cap synthetic credit rating table: (min_interest_coverage, rating, spread_pct)
+# Large-cap synthetic credit rating table: (min_interest_coverage, rating, spread_pct)
 SYNTHETIC_RATING_TABLE: tuple[tuple[float, str, float], ...] = (
     (8.50, "AAA", 0.59),
     (6.50, "AA", 0.70),
@@ -202,7 +221,7 @@ SYNTHETIC_RATING_TABLE: tuple[tuple[float, str, float], ...] = (
 
 @dataclass
 class DcfInputs:
-    """All transparent inputs required for a Damodaran multi-stage FCFF DCF valuation."""
+    """All transparent inputs required for a multi-stage FCFF DCF valuation."""
 
     symbol: str
     company_name: str = ""
@@ -237,7 +256,7 @@ class DcfInputs:
     # WACC & Tax schedule
     rf_pct: float = 4.25
     beta: float = 1.10
-    erp_pct: float = DAMODARAN_US_IMPLIED_ERP
+    erp_pct: float = US_IMPLIED_ERP
     crp_pct: float = 0.00
     pretax_cost_of_debt_pct: float = 5.20
     effective_tax_rate_pct: float = 18.0
@@ -290,7 +309,7 @@ def compute_wacc(inputs: DcfInputs) -> dict[str, float]:
 def compute_dcf_valuation(
     inputs: DcfInputs, *, wacc_override_pct: float | None = None
 ) -> dict[str, Any]:
-    """Run deterministic multi-stage FCFF DCF valuation with Damodaran Value-Driver terminal value."""
+    """Run deterministic multi-stage FCFF DCF valuation with Value-Driver terminal value."""
     wacc_info = compute_wacc(inputs)
     wacc_pct = wacc_info["wacc_pct"] if wacc_override_pct is None else float(wacc_override_pct)
     wacc = max(0.02, wacc_pct / 100.0)
@@ -384,7 +403,7 @@ def compute_dcf_valuation(
             }
         )
 
-    # Terminal Year (N+1) — Damodaran Value-Driver formula
+    # Terminal Year (N+1) — Value-Driver formula
     rev_term = rev_prev * (1.0 + g_term)
     ebit_term = rev_term * m_target
     nopat_term = ebit_term * (1.0 - t_marg) if ebit_term > 0 else ebit_term
@@ -739,7 +758,12 @@ def fetch_dcf_fundamentals(
 
     quote_type = str(info.get("quoteType") or "").upper()
     sector = str(info.get("sector") or "Unknown")
+    industry = str(info.get("industry") or "")
     company_name = str(info.get("shortName") or info.get("longName") or clean_sym)
+    fin_gate = classify_financial_institution(
+        sector=sector, industry=industry, company_name=company_name, symbol=clean_sym
+    )
+    is_financial = bool(fin_gate["is_financial"])
     raw_site = str(info.get("website") or info.get("irWebsite") or "").strip()
     domain = ""
     if raw_site:
@@ -788,15 +812,24 @@ def fetch_dcf_fundamentals(
 
     revs = _stmt_series(inc, ("Total Revenue", "Operating Revenue"))
     ebits = _stmt_series(inc, ("EBIT", "Operating Income"))
+    net_incomes = _stmt_series(
+        inc, ("Net Income Common Stockholders", "Net Income", "Net Income Continuous Operations")
+    )
     pretax_list = _stmt_series(inc, ("Pretax Income",))
     tax_list = _stmt_series(inc, ("Tax Provision", "Income Tax Expense"))
     interest_list = _stmt_series(inc, ("Interest Expense", "Interest Expense Non Operating"))
 
     rev_ttm = _safe_float(info.get("totalRevenue")) or (revs[0] if revs else None)
+    if (rev_ttm is None or rev_ttm <= 0) and is_financial:
+        ni_fb = _safe_float(info.get("netIncomeToCommon")) or (
+            net_incomes[0] if net_incomes else None
+        )
+        if ni_fb is not None and abs(ni_fb) > 0:
+            rev_ttm = abs(ni_fb) * 3.0
     if rev_ttm is None or rev_ttm <= 0:
         raise ValueError(
             f"No corporate revenue statement found for '{clean_sym}' ({quote_type or 'instrument'}). "
-            "DCF applies to operating companies (not broad ETFs)."
+            "Valuation applies to operating companies and financial institutions (not broad ETFs)."
         )
 
     op_margin = _safe_float(info.get("operatingMargins"))
@@ -956,7 +989,7 @@ def fetch_dcf_fundamentals(
         mid_year_convention=True,
         rf_pct=rf_pct,
         beta=beta,
-        erp_pct=DAMODARAN_US_IMPLIED_ERP,
+        erp_pct=US_IMPLIED_ERP,
         crp_pct=float(profile["crp_pct"]),
         pretax_cost_of_debt_pct=kd_pretax,
         effective_tax_rate_pct=eff_tax_pct,
@@ -966,13 +999,89 @@ def fetch_dcf_fundamentals(
     wacc_calc = compute_wacc(dcf_in)["wacc_pct"]
     dcf_in.terminal_roic_pct = round(max(wacc_calc + 1.5, 10.0), 2)
 
+    # Extract equity-focused balance sheet & payout figures for financial institutions
+    mcap_live_m = round((price * shares) / 1e6, 2)
+    book_eq_m = round(book_eq / 1e6, 1) if (book_eq is not None and book_eq > 0) else None
+    if book_eq_m is None:
+        bv_ps = _safe_float(info.get("bookValue"))
+        if bv_ps is not None and bv_ps > 0:
+            book_eq_m = round((bv_ps * shares) / 1e6, 1)
+    if book_eq_m is None:
+        book_eq_m = round(mcap_live_m * 0.72, 1)
+
+    tbv_vals = _stmt_series(bs, ("Tangible Book Value",))
+    goodwill_vals = _stmt_series(bs, ("Goodwill And Other Intangible Assets", "Goodwill"))
+    if tbv_vals and tbv_vals[0] > 0:
+        tbv_m = round(tbv_vals[0] / 1e6, 1)
+    elif goodwill_vals and book_eq_m > (goodwill_vals[0] / 1e6):
+        tbv_m = round(book_eq_m - goodwill_vals[0] / 1e6, 1)
+    else:
+        tbv_m = round(book_eq_m * 0.85, 1)
+
+    ni_ttm_val = _safe_float(info.get("netIncomeToCommon")) or (
+        net_incomes[0] if net_incomes else None
+    )
+    ni_ttm_m = round(ni_ttm_val / 1e6, 1) if ni_ttm_val is not None else round(book_eq_m * 0.13, 1)
+    roe_info = _safe_float(info.get("returnOnEquity"))
+    roe_ttm_pct = (
+        round(max(-35.0, min(55.0, roe_info * 100.0)), 2)
+        if roe_info is not None
+        else round(max(-35.0, min(55.0, (ni_ttm_m / max(1.0, book_eq_m)) * 100.0)), 2)
+    )
+    div_paid_vals = _stmt_series(cf, ("Cash Dividends Paid", "Common Stock Dividend Paid"))
+    buyback_vals = _stmt_series(cf, ("Repurchase Of Capital Stock",))
+    issuance_vals = _stmt_series(cf, ("Issuance Of Capital Stock",))
+    div_paid_m = abs(div_paid_vals[0]) / 1e6 if div_paid_vals else 0.0
+    net_bb_m = (
+        max(
+            0.0,
+            (abs(buyback_vals[0]) if buyback_vals else 0.0)
+            - (abs(issuance_vals[0]) if issuance_vals else 0.0),
+        )
+        / 1e6
+    )
+    if ni_ttm_m > 0 and (div_paid_m > 0 or net_bb_m > 0):
+        total_payout_pct = round(
+            max(0.0, min(95.0, ((div_paid_m + net_bb_m) / ni_ttm_m) * 100.0)), 1
+        )
+    else:
+        pr_info = _safe_float(info.get("payoutRatio"))
+        total_payout_pct = (
+            round(max(0.0, min(95.0, pr_info * 100.0)), 1) if pr_info is not None else 55.0
+        )
+    div_yield_raw = _safe_float(info.get("dividendYield"))
+    if div_yield_raw is not None:
+        div_yield_pct = round(div_yield_raw if div_yield_raw > 1.0 else div_yield_raw * 100.0, 2)
+    else:
+        div_yield_pct = round((div_paid_m / max(1.0, mcap_live_m)) * 100.0, 2)
+
+    financial_today: dict[str, Any] = {
+        "valuation_approach": "equity_only" if is_financial else "corporate_fcff",
+        "entity_type": fin_gate["entity_type"],
+        "valuation_model": fin_gate["recommended_model"],
+        "current_price": round(price, 2),
+        "market_cap_m": mcap_live_m,
+        "diluted_shares_m": round(shares / 1e6, 3),
+        "book_value_m": book_eq_m,
+        "tangible_book_value_m": tbv_m,
+        "net_income_ttm_m": ni_ttm_m,
+        "normalized_roe_pct": roe_ttm_pct,
+        "current_capital_ratio_pct": None,
+        "target_capital_ratio_pct": None,
+        "capital_metric_name": "Solvency II" if fin_gate["entity_type"] == "insurer" else "CET1",
+        "rwa_m": 0.0,
+        "excess_capital_m": 0.0,
+        "total_payout_ratio_pct": total_payout_pct,
+        "dividend_yield_pct": div_yield_pct,
+        "beta_e": beta,
+        "rf_pct": rf_pct,
+        "erp_pct": US_IMPLIED_ERP,
+        "crp_pct": float(profile["crp_pct"]),
+    }
+
     warnings: list[str] = []
     if quote_type in ("ETF", "MUTUALFUND"):
-        warnings.append("ETF detected — DCF applies to individual operating companies.")
-    if "financial" in sector.lower() or "bank" in sector.lower():
-        warnings.append(
-            "Financial sector company: debt is raw material for banks, so FCFE / Excess Return models are normally preferred over FCFF."
-        )
+        warnings.append("ETF detected — valuation applies to individual companies.")
     if price_currency != currency:
         warnings.append(
             f"Note: quote currency is {price_currency} while statements report in {currency} — double-check unit consistency."
@@ -991,14 +1100,19 @@ def fetch_dcf_fundamentals(
         "symbol": clean_sym,
         "yahoo_symbol": yahoo_sym,
         "domain": domain,
+        "industry": industry,
         "source": "yahoo_live",
+        "valuation_approach": "equity_only" if is_financial else "corporate_fcff",
+        "entity_type": fin_gate["entity_type"],
+        "valuation_model": fin_gate["recommended_model"],
+        "financial_today": financial_today,
         "lifecycle_stage": lifecycle_stage,
         "nol_carryforward_m": nol_m,
         "synthetic_rating": rating,
         "credit_spread_pct": spread_pct,
         "reinvestment_rate_pct": reinv_rate_pct,
         "ebit_ttm_m": round(ebit_ttm / 1e6, 2),
-        "market_cap_m": round((price * shares) / 1e6, 2),
+        "market_cap_m": mcap_live_m,
         "warnings": warnings,
         "inputs": asdict(dcf_in),
     }
@@ -1230,7 +1344,7 @@ def build_demo_ai_scenarios(inputs: DcfInputs, language: str = "en") -> dict[str
         "methodology_notes": (
             f"Effective tax rate ({inputs.effective_tax_rate_pct:.1f}%) converges linearly to the "
             f"{inputs.marginal_tax_rate_pct:.1f}% statutory marginal rate by Year {inputs.horizon_years}; "
-            "terminal reinvestment follows Damodaran's g/ROIC identity."
+            "terminal reinvestment follows the g/ROIC value-driver identity."
         ),
         "scenarios": {
             "bear": {
@@ -1373,10 +1487,171 @@ def save_dcf_analysis(
 
 
 def save_dcf_manual_snapshot(symbol: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Save user's manual DCF calculator snapshot (preserving any dual-AI models if present)."""
+    """Save user's manual valuation snapshot (operating FCFF or financial equity-only)."""
     clean_sym = symbol.strip().upper()
     if not clean_sym:
         raise ValueError("Symbol is required.")
+
+    if str(payload.get("valuation_approach") or "").strip().lower() == "equity_only":
+        entity_type = normalize_entity_type(payload.get("entity_type") or "commercial_bank")
+        val_model = normalize_financial_model(
+            payload.get("valuation_model"), entity_type=entity_type
+        )
+        price = round(max(0.01, float(_safe_float(payload.get("current_price")) or 100.0)), 2)
+        mcap = round(max(1.0, float(_safe_float(payload.get("market_cap_m")) or price * 100.0)), 1)
+        shares = round(float(_safe_float(payload.get("diluted_shares_m")) or (mcap / price)), 3)
+        bv0 = round(max(1.0, float(_safe_float(payload.get("book_value_m")) or mcap * 0.72)), 1)
+        tbv0 = round(
+            max(1.0, float(_safe_float(payload.get("tangible_book_value_m")) or bv0 * 0.85)), 1
+        )
+        norm_roe = round(
+            float(
+                _safe_float(payload.get("normalized_roe_pct"))
+                if payload.get("normalized_roe_pct") is not None
+                else 13.5
+            ),
+            2,
+        )
+        ni_ttm = round(
+            float(
+                _safe_float(payload.get("net_income_ttm_m"))
+                if payload.get("net_income_ttm_m") is not None
+                else (bv0 * norm_roe / 100.0)
+            ),
+            1,
+        )
+        today_fin = {
+            "valuation_approach": "equity_only",
+            "entity_type": entity_type,
+            "valuation_model": val_model,
+            "current_price": price,
+            "market_cap_m": mcap,
+            "diluted_shares_m": shares,
+            "book_value_m": bv0,
+            "tangible_book_value_m": tbv0,
+            "net_income_ttm_m": ni_ttm,
+            "normalized_roe_pct": norm_roe,
+            "current_capital_ratio_pct": _safe_float(payload.get("current_capital_ratio_pct")),
+            "target_capital_ratio_pct": _safe_float(payload.get("target_capital_ratio_pct")),
+            "capital_metric_name": str(payload.get("capital_metric_name") or "CET1"),
+            "rwa_m": round(max(0.0, float(_safe_float(payload.get("rwa_m")) or 0.0)), 1),
+            "excess_capital_m": round(
+                float(_safe_float(payload.get("excess_capital_m")) or 0.0), 1
+            ),
+            "total_payout_ratio_pct": round(
+                float(
+                    _safe_float(payload.get("total_payout_ratio_pct"))
+                    if payload.get("total_payout_ratio_pct") is not None
+                    else 55.0
+                ),
+                1,
+            ),
+            "dividend_yield_pct": round(
+                float(_safe_float(payload.get("dividend_yield_pct")) or 2.5), 2
+            ),
+            "beta_e": round(
+                float(
+                    _safe_float(payload.get("beta_e")) or _safe_float(payload.get("beta")) or 1.10
+                ),
+                2,
+            ),
+            "rf_pct": round(float(_safe_float(payload.get("rf_pct")) or 4.25), 2),
+            "erp_pct": round(float(_safe_float(payload.get("erp_pct")) or US_IMPLIED_ERP), 2),
+            "crp_pct": round(float(_safe_float(payload.get("crp_pct")) or 0.0), 2),
+        }
+        sc_fin = {
+            "entity_type": entity_type,
+            "valuation_model": val_model,
+            "horizon_years": max(
+                3, min(15, int(round(float(_safe_float(payload.get("horizon_years")) or 5))))
+            ),
+            "y1_roe_pct": round(
+                float(
+                    _safe_float(payload.get("y1_roe_pct"))
+                    if payload.get("y1_roe_pct") is not None
+                    else norm_roe
+                ),
+                2,
+            ),
+            "y2_roe_pct": round(
+                float(
+                    _safe_float(payload.get("y2_roe_pct"))
+                    if payload.get("y2_roe_pct") is not None
+                    else norm_roe
+                ),
+                2,
+            ),
+            "y3_roe_pct": round(
+                float(
+                    _safe_float(payload.get("y3_roe_pct"))
+                    if payload.get("y3_roe_pct") is not None
+                    else norm_roe
+                ),
+                2,
+            ),
+            "terminal_roe_pct": round(
+                float(
+                    _safe_float(payload.get("terminal_roe_pct"))
+                    if payload.get("terminal_roe_pct") is not None
+                    else norm_roe
+                ),
+                2,
+            ),
+            "explicit_payout_ratio_pct": round(
+                float(
+                    _safe_float(payload.get("explicit_payout_ratio_pct"))
+                    if payload.get("explicit_payout_ratio_pct") is not None
+                    else today_fin["total_payout_ratio_pct"]
+                ),
+                1,
+            ),
+            "terminal_growth_pct": round(
+                float(
+                    _safe_float(payload.get("terminal_growth_pct"))
+                    if payload.get("terminal_growth_pct") is not None
+                    else 2.6
+                ),
+                2,
+            ),
+            "shortfall_lockout_years": max(
+                0,
+                min(6, int(round(float(_safe_float(payload.get("shortfall_lockout_years")) or 0)))),
+            ),
+            "share_dilution_pct": round(
+                max(0.0, float(_safe_float(payload.get("share_dilution_pct")) or 0.0)), 1
+            ),
+        }
+        val_fin = compute_financial_equity_model(today_fin, sc_fin)
+        prev = load_saved_dcf_analyses().get(clean_sym) or {}
+        base_rec: dict[str, Any] = {}
+        if isinstance(prev, dict) and isinstance(prev.get("models"), list):
+            base_rec = {k: v for k, v in prev.items() if k not in ("history", "entry_id")}
+        base_rec["symbol"] = clean_sym
+        base_rec["valuation_approach"] = "equity_only"
+        base_rec["entity_type"] = entity_type
+        base_rec["valuation_model"] = val_model
+        base_rec["company_name"] = str(
+            payload.get("company_name") or base_rec.get("company_name") or clean_sym
+        ).strip()
+        base_rec["domain"] = str(payload.get("domain") or base_rec.get("domain") or "").strip()
+        base_rec["currency"] = str(
+            payload.get("currency") or base_rec.get("currency") or "USD"
+        ).upper()
+        base_rec["model"] = str(base_rec.get("model") or "manual")
+        base_rec["manual_snapshot"] = {
+            "valuation_approach": "equity_only",
+            "today": today_fin,
+            "scenario": sc_fin,
+            "valuation": val_fin,
+        }
+        base_rec["yahoo_today"] = today_fin
+        return save_dcf_analysis(
+            clean_sym,
+            base_rec,
+            company_name=base_rec["company_name"],
+            domain=base_rec["domain"],
+        )
+
     rev_val = _safe_float(payload.get("revenue_ttm_m"))
     ebit_val = _safe_float(payload.get("ebit_ttm_m"))
     margin_val = _safe_float(payload.get("ebit_margin_ttm_pct"))
@@ -1411,7 +1686,7 @@ def save_dcf_manual_snapshot(symbol: str, payload: dict[str, Any]) -> dict[str, 
         "nol_carryforward_m": round(max(0.0, float(payload.get("nol_carryforward_m") or 0.0)), 1),
         "beta": round(float(payload.get("beta") or 1.05), 2),
         "rf_pct": round(float(payload.get("rf_pct") or 4.25), 2),
-        "erp_pct": round(float(payload.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP), 2),
+        "erp_pct": round(float(payload.get("erp_pct") or US_IMPLIED_ERP), 2),
         "credit_rating": str(payload.get("credit_rating") or "A"),
         "credit_spread_pct": round(
             float(payload.get("spread_pct") or payload.get("credit_spread_pct") or 1.07), 2
@@ -1610,7 +1885,54 @@ def build_initial_dcf_catalog(
             px = _safe_float(row["unit_price"]) or 100.0
             is_etf = "etf" in sec.lower()
 
-            if is_demo and sym in _DEMO_COMPANY_PROFILES:
+            if is_demo and sym == "JPM.US":
+                demo_fin = build_demo_dual_financial_valuation(
+                    symbol=sym,
+                    company_name="JPMorgan Chase & Co. (Demo)",
+                    currency=cur,
+                    current_price=px,
+                    diluted_shares_m=2850.0,
+                    entity_type="commercial_bank",
+                    language=language,
+                )
+                fin_td = demo_fin["yahoo_today"]
+                dcf_in = DcfInputs(
+                    symbol=sym,
+                    company_name="JPMorgan Chase & Co. (Demo)",
+                    currency=cur,
+                    country_code="US",
+                    sector="Financial Services",
+                    current_price=round(px, 2),
+                    diluted_shares_m=float(fin_td["diluted_shares_m"]),
+                    rf_pct=float(fin_td["rf_pct"]),
+                    beta=float(fin_td["beta_e"]),
+                    erp_pct=US_IMPLIED_ERP,
+                )
+                items.append(
+                    {
+                        "symbol": sym,
+                        "domain": "",
+                        "industry": "Banks—Diversified",
+                        "is_etf": False,
+                        "loaded": True,
+                        "source": "demo",
+                        "valuation_approach": "equity_only",
+                        "entity_type": "commercial_bank",
+                        "valuation_model": "excess_return",
+                        "financial_today": fin_td,
+                        "lifecycle_stage": "mature",
+                        "nol_carryforward_m": 0.0,
+                        "synthetic_rating": "AA",
+                        "credit_spread_pct": 0.70,
+                        "reinvestment_rate_pct": 38.0,
+                        "ebit_ttm_m": 0.0,
+                        "market_cap_m": float(fin_td["market_cap_m"]),
+                        "warnings": [],
+                        "inputs": asdict(dcf_in),
+                        "ai_scenarios": demo_fin,
+                    }
+                )
+            elif is_demo and sym in _DEMO_COMPANY_PROFILES:
                 prof = _DEMO_COMPANY_PROFILES[sym]
                 c_code = str(prof["country_code"])
                 c_prof = COUNTRY_RISK_PROFILES[c_code]
@@ -1652,7 +1974,7 @@ def build_initial_dcf_catalog(
                     terminal_roic_pct=12.5,
                     rf_pct=rf,
                     beta=float(prof["beta"]),
-                    erp_pct=DAMODARAN_US_IMPLIED_ERP,
+                    erp_pct=US_IMPLIED_ERP,
                     crp_pct=float(c_prof["crp_pct"]),
                     pretax_cost_of_debt_pct=round(rf + 0.95, 2),
                     effective_tax_rate_pct=float(prof["effective_tax_rate_pct"]),
@@ -1701,6 +2023,8 @@ def build_initial_dcf_catalog(
                         "is_etf": False,
                         "loaded": True,
                         "source": "demo",
+                        "valuation_approach": "corporate_fcff",
+                        "entity_type": "non_financial",
                         "lifecycle_stage": stage_demo,
                         "nol_carryforward_m": 0.0,
                         "synthetic_rating": "AA",
@@ -1739,9 +2063,26 @@ def build_initial_dcf_catalog(
                             "domain": resolve_company_domain(
                                 sym, str(pre.get("domain") or ""), root=app_writable_root()
                             ),
+                            "industry": str(pre.get("industry") or ""),
                             "is_etf": False,
                             "loaded": True,
                             "source": str(pre.get("source") or "yahoo_live"),
+                            "valuation_approach": str(
+                                (saved_sc or {}).get("valuation_approach")
+                                or pre.get("valuation_approach")
+                                or "corporate_fcff"
+                            ),
+                            "entity_type": str(
+                                (saved_sc or {}).get("entity_type")
+                                or pre.get("entity_type")
+                                or "non_financial"
+                            ),
+                            "valuation_model": str(
+                                (saved_sc or {}).get("valuation_model")
+                                or pre.get("valuation_model")
+                                or "fcff"
+                            ),
+                            "financial_today": pre.get("financial_today"),
                             "lifecycle_stage": str(pre.get("lifecycle_stage") or "mature"),
                             "nol_carryforward_m": float(pre.get("nol_carryforward_m") or 0.0),
                             "synthetic_rating": str(pre.get("synthetic_rating") or "A"),
@@ -1784,7 +2125,7 @@ def build_initial_dcf_catalog(
                     terminal_roic_pct=12.0,
                     rf_pct=rf,
                     beta=1.10,
-                    erp_pct=DAMODARAN_US_IMPLIED_ERP,
+                    erp_pct=US_IMPLIED_ERP,
                     crp_pct=float(c_prof["crp_pct"]),
                     pretax_cost_of_debt_pct=round(rf + 1.10, 2),
                     effective_tax_rate_pct=round(float(c_prof["marginal_tax_pct"]) * 0.85, 2),
@@ -1792,6 +2133,11 @@ def build_initial_dcf_catalog(
                 )
                 ebit_fb_m = round(dcf_in.revenue_ttm_m * dcf_in.ebit_margin_ttm_pct / 100.0, 2)
                 mcap_fb_m = round(dcf_in.current_price * dcf_in.diluted_shares_m, 2)
+                fb_gate = classify_financial_institution(sector=sec, company_name=sym, symbol=sym)
+                fb_is_fin = bool(
+                    (saved_sc or {}).get("valuation_approach") == "equity_only"
+                    or fb_gate["is_financial"]
+                )
                 items.append(
                     {
                         "symbol": sym,
@@ -1807,6 +2153,13 @@ def build_initial_dcf_catalog(
                         "is_etf": False,
                         "loaded": bool(is_demo),
                         "source": "demo" if is_demo else "placeholder",
+                        "valuation_approach": "equity_only" if fb_is_fin else "corporate_fcff",
+                        "entity_type": str(
+                            (saved_sc or {}).get("entity_type") or fb_gate["entity_type"]
+                        ),
+                        "valuation_model": str(
+                            (saved_sc or {}).get("valuation_model") or fb_gate["recommended_model"]
+                        ),
                         "synthetic_rating": "A",
                         "credit_spread_pct": 1.07,
                         "reinvestment_rate_pct": 25.0,
@@ -1855,6 +2208,22 @@ def build_initial_dcf_catalog(
                         "is_custom": True,
                         "loaded": True,
                         "source": str(pre.get("source") or "yahoo_live"),
+                        "valuation_approach": str(
+                            (saved_sc or {}).get("valuation_approach")
+                            or pre.get("valuation_approach")
+                            or "corporate_fcff"
+                        ),
+                        "entity_type": str(
+                            (saved_sc or {}).get("entity_type")
+                            or pre.get("entity_type")
+                            or "non_financial"
+                        ),
+                        "valuation_model": str(
+                            (saved_sc or {}).get("valuation_model")
+                            or pre.get("valuation_model")
+                            or "fcff"
+                        ),
+                        "financial_today": pre.get("financial_today"),
                         "synthetic_rating": str(pre.get("synthetic_rating") or "A"),
                         "credit_spread_pct": float(pre.get("credit_spread_pct") or 1.07),
                         "reinvestment_rate_pct": float(pre.get("reinvestment_rate_pct") or 25.0),
@@ -1907,19 +2276,38 @@ def build_initial_dcf_catalog(
                 total_debt_m=round(_safe_float(td.get("total_debt_m")) or 0.0, 1),
                 rf_pct=rf_s,
                 beta=round(_safe_float(td.get("beta")) or 1.05, 2),
-                erp_pct=round(_safe_float(td.get("erp_pct")) or DAMODARAN_US_IMPLIED_ERP, 2),
+                erp_pct=round(_safe_float(td.get("erp_pct")) or US_IMPLIED_ERP, 2),
                 effective_tax_rate_pct=round(
                     _safe_float(td.get("effective_tax_rate_pct")) or 19.0, 1
                 ),
+            )
+            extra_gate = classify_financial_institution(
+                sector=str(w_rec.get("sector") or ""),
+                industry=str(w_rec.get("industry") or ""),
+                company_name=cname_s,
+                symbol=extra_sym,
+            )
+            extra_is_fin = bool(
+                (saved_sc or {}).get("valuation_approach") == "equity_only"
+                or extra_gate["is_financial"]
             )
             items.append(
                 {
                     "symbol": extra_sym,
                     "domain": dom_s,
+                    "industry": str(w_rec.get("industry") or ""),
                     "is_etf": False,
                     "is_custom": True,
                     "loaded": bool(td),
                     "source": "saved",
+                    "valuation_approach": "equity_only" if extra_is_fin else "corporate_fcff",
+                    "entity_type": str(
+                        (saved_sc or {}).get("entity_type") or extra_gate["entity_type"]
+                    ),
+                    "valuation_model": str(
+                        (saved_sc or {}).get("valuation_model") or extra_gate["recommended_model"]
+                    ),
+                    "financial_today": td if extra_is_fin and td else None,
                     "synthetic_rating": str(td.get("credit_rating") or "A"),
                     "credit_spread_pct": float(_safe_float(td.get("credit_spread_pct")) or 1.07),
                     "reinvestment_rate_pct": float(
@@ -1975,9 +2363,11 @@ def build_initial_dcf_catalog(
 
     return {
         "default_symbol": items[0]["symbol"],
-        "us_implied_erp": DAMODARAN_US_IMPLIED_ERP,
+        "us_implied_erp": US_IMPLIED_ERP,
         "countries": COUNTRY_RISK_PROFILES,
         "lifecycle_stages": LIFECYCLE_STAGES,
+        "financial_entity_types": FINANCIAL_ENTITY_TYPES,
+        "financial_models": FINANCIAL_VALUATION_MODELS,
         "rating_spreads": [
             {"rating": r, "spread_pct": sp, "min_coverage": cov}
             for cov, r, sp in SYNTHETIC_RATING_TABLE
@@ -2068,8 +2458,8 @@ def generate_dcf_ai_scenarios(
     )
 
     system_prompt = (
-        "You are an institutional equity valuation analyst trained in Aswath Damodaran's corporate finance framework. "
-        "The user already supplies Year 1 and Year 2 explicit forecasts (e.g. from Scrab.com / consensus) and current "
+        "You are an independent institutional equity valuation analyst specializing in fundamental corporate finance. "
+        "The user already supplies Year 1 and Year 2 explicit forecasts (e.g. analyst consensus) and current "
         "financials. Your job is to propose realistic, differentiated Bear, Base, and Bull scenarios for Years 3..N "
         "fade growth, steady-state EBIT margin, Sales-to-Capital reinvestment ratio, terminal growth (strictly <= Rf), "
         "terminal ROIC, and recommended explicit horizon (5, 7, or 10 years) with clear fundamental justification. "
@@ -2211,7 +2601,7 @@ def generate_dcf_ai_scenarios(
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle-Aware Dual-Model DCF Engine (Damodaran Framework)
+# Lifecycle-Aware Dual-Model DCF Engine
 # ---------------------------------------------------------------------------
 
 LIFECYCLE_STAGES: dict[str, dict[str, Any]] = {
@@ -2296,7 +2686,7 @@ def classify_company_lifecycle(
     marginal_tax_pct: float = 25.0,
     nol_m: float = 0.0,
 ) -> str:
-    """Auto-classify a public company into Damodaran's 4 DCF lifecycle profiles."""
+    """Auto-classify a public operating company into 4 DCF lifecycle profiles."""
     if ebit_margin_pct <= 0.0 or (ebit_margin_pct < 6.0 and y1_rev_growth_pct >= 18.0):
         return "startup"
     if y1_rev_growth_pct < 1.5 and y2_rev_growth_pct < 2.0:
@@ -2342,7 +2732,7 @@ def compute_simple_dcf_model(
     wacc_override_pct: float | None = None,
     term_g_override_pct: float | None = None,
 ) -> dict[str, Any]:
-    """Lifecycle-aware Damodaran FCFF DCF engine.
+    """Lifecycle-aware corporate FCFF DCF engine.
 
     Handles all 4 lifecycle stages (Startup/Pre-Profit, High Growth, Mature, Decline):
     - Revenue -> EBIT Margin convergence (works seamlessly even when current EBIT < 0)
@@ -2403,11 +2793,11 @@ def compute_simple_dcf_model(
     rf_raw = _safe_float(today.get("rf_pct"))
     rf = float(rf_raw if rf_raw is not None else 4.25) / 100.0
     erp_raw = _safe_float(today.get("erp_pct"))
-    erp = float(erp_raw if erp_raw is not None else DAMODARAN_US_IMPLIED_ERP) / 100.0
+    erp = float(erp_raw if erp_raw is not None else US_IMPLIED_ERP) / 100.0
     spread_raw = _safe_float(today.get("credit_spread_pct"))
     spread = max(0.0, float(spread_raw if spread_raw is not None else 1.07)) / 100.0
 
-    # WACC uses marginal statutory tax rate for after-tax debt shield (Damodaran rule)
+    # WACC uses marginal statutory tax rate for after-tax debt shield
     ke_0 = rf + beta * erp
     kd_pre = rf + spread
     kd_after = kd_pre * (1.0 - t_marg)
@@ -2780,8 +3170,8 @@ _TODAY_COMPARE_FIELDS: tuple[dict[str, Any], ...] = (
     },
     {
         "field": "erp_pct",
-        "en": "Damodaran ERP",
-        "pl": "ERP Damodarana",
+        "en": "Implied Market ERP",
+        "pl": "Premia za ryzyko rynku (ERP)",
         "unit": "%",
         "kind": "abs",
         "tol": 0.25,
@@ -3138,7 +3528,7 @@ def _normalize_single_dual_dcf(
                 min(
                     9.0,
                     _safe_float(td_raw.get("erp_pct"))
-                    or float(yahoo_today.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP),
+                    or float(yahoo_today.get("erp_pct") or US_IMPLIED_ERP),
                 ),
             ),
             2,
@@ -3463,13 +3853,34 @@ def generate_dcf_dual_ai(
     models: tuple[tuple[str, str], ...] = SOFT_ANALYSIS_DUAL_MODELS,
     timeout: int = 360,
 ) -> dict[str, Any]:
-    """Run BOTH Gemini 4 Neon Extra High and Claude Opus 5.5 High independently for DCF research.
+    """Run BOTH Gemini 4 Neon Extra High and Claude Opus 5.5 High independently for company valuation.
 
-    Each model independently verifies Today's Data from official filings/web + Yahoo reference,
-    picks a free-choice Terminal Year (3..15y) justified by company/industry history, and returns
-    Bearish / Neutral / Bullish assumptions. Python deterministically computes intrinsic values,
-    3x3 sensitivity matrices, and surfaces Today's Data discrepancies for human verification.
+    Automatically passes the company through the Financial Institution Classification Gate:
+    - Balance-sheet financial institutions (banks, insurers, investment banks/brokers, credit
+      fintechs/neobanks, financial conglomerates) are routed to the Equity-Only Financial Valuation
+      engine (Excess Return / DDM / Regulatory FCFE / Multi-Stage Equity, zero EV/WACC/ROIC/FCFF).
+    - Operating companies use the lifecycle-aware FCFF DCF engine with free-choice Terminal Year
+      (3..15y), Bearish/Neutral/Bullish scenarios, sensitivity matrices, and discrepancy review.
     """
+    explicit_approach = str(dcf_inputs.get("valuation_approach") or "").strip().lower()
+    if explicit_approach != "corporate_fcff":
+        gate = classify_financial_institution(
+            sector=str(dcf_inputs.get("sector") or ""),
+            industry=str(dcf_inputs.get("industry") or ""),
+            company_name=str(dcf_inputs.get("company_name") or ""),
+            symbol=str(dcf_inputs.get("symbol") or ""),
+        )
+        if explicit_approach == "equity_only" or gate["is_financial"]:
+            return generate_financial_dual_ai(
+                dcf_inputs,
+                radar_item=radar_item,
+                language=language,
+                api_key=api_key,
+                provider=provider,
+                models=models,
+                timeout=timeout,
+            )
+
     active_provider = resolve_provider(provider) if (provider or not api_key) else "gemini_api"
     is_pl = str(language).lower().startswith("pl")
     lang_code = "pl" if is_pl else "en"
@@ -3532,7 +3943,7 @@ def generate_dcf_dual_ai(
         "nol_carryforward_m": nol0,
         "beta": round(float(dcf_inputs.get("beta") or 1.05), 2),
         "rf_pct": round(float(dcf_inputs.get("rf_pct") or 4.25), 2),
-        "erp_pct": round(float(dcf_inputs.get("erp_pct") or DAMODARAN_US_IMPLIED_ERP), 2),
+        "erp_pct": round(float(dcf_inputs.get("erp_pct") or US_IMPLIED_ERP), 2),
         "credit_rating": str(dcf_inputs.get("credit_rating") or "A"),
         "credit_spread_pct": round(
             float(dcf_inputs.get("spread_pct") or dcf_inputs.get("credit_spread_pct") or 1.07), 2
@@ -3568,11 +3979,11 @@ def generate_dcf_dual_ai(
         }
 
     prompt_text = (
-        "You are an independent institutional equity analyst trained in Aswath Damodaran's lifecycle DCF framework "
+        "You are an independent institutional equity analyst applying a proprietary lifecycle DCF framework "
         "(Revenue -> EBIT Margin convergence -> NOL loss shield + Tax Rate convergence from current Effective Tax to long-run Peer/Industry Effective Tax -> "
         "Reinvestment = dRevenue / Sales-to-Capital -> Value-Driver Terminal Value where Terminal Reinvestment = g / Terminal ROIC).\n"
         "Use ONLY search_web (at most 2 quick, targeted searches) to independently verify latest TTM Revenue, EBIT margin, "
-        "total debt, cash, market cap, credit rating/spread, beta, Damodaran ERP, current effective tax rate, domestic/global peer effective tax rates, "
+        "total debt, cash, market cap, credit rating/spread, beta, implied market ERP, current effective tax rate, domestic/global peer effective tax rates, "
         "any NOL tax-loss carryforwards (from 10-K/10-Q/IR), and analyst growth/margin consensus. "
         "NEVER call browser tools, read_url_content, subagents, or local file tools.\n\n"
         "CRITICAL RULES:\n"
@@ -3911,7 +4322,7 @@ def build_demo_dual_dcf(
         "today_data": neon_today,
         "sources": [
             {"title": f"{dcf_in.company_name} — Form 10-K & IR Guidance (Demo)", "url": ""},
-            {"title": "NYU Stern Damodaran 2026 ERP & Credit Spreads (Demo)", "url": ""},
+            {"title": "Implied Market ERP & Credit Spreads Benchmark (Demo)", "url": ""},
         ],
         "scenarios": {
             "bear": {

@@ -639,6 +639,7 @@ def build_company_analysis_panel(
     lang = normalize_language(language)
     is_pl = lang == "pl"
 
+    # Always show clean company chips with Editorial warm styling and model-aware mini badges
     badge = "Analiza spółek" if is_pl else "Company Analysis"
     search_ph = (
         "Wyszukaj dowolną spółkę (nazwa lub ticker, np. Micron, Orlen, NVDA, ASML)…"
@@ -700,7 +701,7 @@ def build_company_analysis_panel(
         '<span class="ca-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<path d="M6 3h12l4 6-10 13L2 9z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/></svg></span>'
-        f'<span class="ca-tile-title">{html_lib.escape(t_dcf_title)}</span>'
+        f'<span class="ca-tile-title" id="ca-tile-dcf-title">{html_lib.escape(t_dcf_title)}</span>'
         "</div>"
         '<div class="ca-tile-foot">'
         '<span class="ca-tile-metric" id="ca-tile-dcf-metric">—</span>'
@@ -738,6 +739,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
       const tileDcf = document.getElementById('ca-tile-dcf');
       const tileQualMetric = document.getElementById('ca-tile-qual-metric');
       const tileQualDate = document.getElementById('ca-tile-qual-date');
+      const tileDcfTitle = document.getElementById('ca-tile-dcf-title');
       const tileDcfMetric = document.getElementById('ca-tile-dcf-metric');
       const tileDcfDate = document.getElementById('ca-tile-dcf-date');
       const monitorView = document.getElementById('ca-monitor-view');
@@ -846,7 +848,10 @@ COMPANY_ANALYSIS_SCRIPT = r"""
           const showSub = cleanName.toUpperCase() !== sym.toUpperCase() && cleanName.toUpperCase() !== sym.split('.')[0].toUpperCase();
           const badgeBits = [];
           if (qs && qs.saved) badgeBits.push('<span class="co-mini-badge is-qual">' + Number(qs.total).toFixed(1) + '/25</span>');
-          if (ds && ds.saved) badgeBits.push('<span class="co-mini-badge is-dcf">DCF</span>');
+          if (ds && ds.saved) {
+            const valTag = ds.approach === 'equity_only' ? 'EQUITY' : 'DCF';
+            badgeBits.push('<span class="co-mini-badge is-dcf">' + valTag + '</span>');
+          }
           const badgesHtml = badgeBits.length ? '<span class="co-chip-badges">' + badgeBits.join('') + '</span>' : '';
           return (
             '<button type="button" class="co-chip' + (isActive ? ' active' : '') + '" data-ca-sym="' + escHtml(sym) + '">' +
@@ -898,15 +903,25 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             tileQualMetric.classList.add('is-empty');
           }
         }
+        if (tileDcfTitle) {
+          if (ds && ds.approach === 'equity_only') {
+            tileDcfTitle.textContent = isPl ? 'Wartość wewnętrzna (Equity)' : 'Intrinsic Value (Equity)';
+          } else {
+            tileDcfTitle.textContent = 'Intrinsic Value (DCF)';
+          }
+        }
         if (tileDcfMetric) {
           if (ds && ds.saved && ds.iv != null) {
             const up = Number(ds.upsidePct || 0);
             const upTxt = (up >= 0 ? '+' : '') + up.toFixed(1) + '%';
             tileDcfMetric.textContent = fmtNum(ds.iv, 2) + ' ' + (ds.currency || 'USD') + ' (' + upTxt + ')';
             tileDcfMetric.classList.remove('is-empty');
+            tileDcfMetric.classList.toggle('is-pos', up >= 0);
+            tileDcfMetric.classList.toggle('is-neg', up < 0);
           } else {
             tileDcfMetric.textContent = isPl ? 'Brak wyceny' : 'Not valued';
             tileDcfMetric.classList.add('is-empty');
+            tileDcfMetric.classList.remove('is-pos', 'is-neg');
           }
         }
       }
@@ -1004,12 +1019,15 @@ COMPANY_ANALYSIS_SCRIPT = r"""
           if (dLatest) {
             const ccy = dLatest.currency || row.currency || 'USD';
             const dDate = dLatest.saved_at || '';
+            const isFin = dLatest.valuation_approach === 'equity_only';
             let mainVal = '—';
             let subMeta = '';
             if (dLatest.manual_snapshot && dLatest.manual_snapshot.valuation) {
               const mv = dLatest.manual_snapshot.valuation;
               mainVal = fmtNum(mv.intrinsic_value, 2) + ' ' + ccy;
-              subMeta = 'WACC ' + Number(mv.wacc_pct || 0).toFixed(2) + '%';
+              subMeta = isFin
+                ? ('k_e ' + Number(mv.ke_pct || 0).toFixed(2) + '%')
+                : ('WACC ' + Number(mv.wacc_pct || 0).toFixed(2) + '%');
             }
             if (Array.isArray(dLatest.models) && dLatest.models.length) {
               const parts = dLatest.models.map(function(m) {
@@ -1023,7 +1041,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
             }
             dcfBox =
               '<div class="ca-mon-box is-dcf">' +
-                '<div class="ca-mon-box-lbl"><span>DCF' + (dDate ? (' · ' + escHtml(dDate.slice(0, 10))) : '') + '</span><button type="button" class="ca-mon-del-mini" data-mon-del-dcf="' + escHtml(sym) + '">' + (isPl ? 'Usuń' : 'Delete') + '</button></div>' +
+                '<div class="ca-mon-box-lbl"><span>' + (isFin ? 'Equity' : 'DCF') + (dDate ? (' · ' + escHtml(dDate.slice(0, 10))) : '') + '</span><button type="button" class="ca-mon-del-mini" data-mon-del-dcf="' + escHtml(sym) + '">' + (isPl ? 'Usuń' : 'Delete') + '</button></div>' +
                 '<div class="ca-mon-box-val">' + escHtml(mainVal) + '</div>' +
                 '<div class="ca-mon-box-meta">' + escHtml(subMeta) + '</div>' +
               '</div>';
@@ -1042,7 +1060,7 @@ COMPANY_ANALYSIS_SCRIPT = r"""
               '<div class="ca-mon-foot">' +
                 '<div class="ca-mon-actions">' +
                   '<button type="button" class="ca-mon-btn is-qual" data-mon-open-qual="' + escHtml(sym) + '">' + (isPl ? 'Analiza miękka' : 'Soft Analysis') + '</button>' +
-                  '<button type="button" class="ca-mon-btn is-dcf" data-mon-open-dcf="' + escHtml(sym) + '">' + (isPl ? 'Wycena DCF' : 'Open DCF') + '</button>' +
+                  '<button type="button" class="ca-mon-btn is-dcf" data-mon-open-dcf="' + escHtml(sym) + '">' + ((dLatest && dLatest.valuation_approach === 'equity_only') ? (isPl ? 'Wycena Equity' : 'Open Equity') : (isPl ? 'Wycena DCF' : 'Open DCF')) + '</button>' +
                 '</div>' +
                 (qLatest && dLatest ? '<button type="button" class="ca-mon-btn is-del" data-mon-del="' + escHtml(sym) + '">' + (isPl ? 'Usuń oba' : 'Delete both') + '</button>' : '') +
               '</div>' +
