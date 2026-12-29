@@ -1551,6 +1551,38 @@ html[data-theme="dark"] .stat.kpi-nav .metric-info-btn {
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(37, 40, 32, 0.07);
 }
+.bench-mode-tabs {
+  flex-shrink: 0;
+}
+.bench-mode-tabs .ed-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+}
+.bench-mode-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ed-bg-sec);
+  color: var(--ed-text-sec);
+}
+.bench-mode-val.is-pos {
+  background: var(--ed-pos-tint);
+  color: var(--ed-pos);
+}
+.bench-mode-val.is-neg {
+  background: var(--ed-neg-tint);
+  color: var(--ed-neg);
+}
+.bench-mode-caption {
+  margin: -6px 0 14px;
+  font-size: 12.5px;
+  color: var(--ed-text-sec);
+  line-height: 1.45;
+}
 
 .ed-alloc-pane {
   display: grid;
@@ -1975,48 +2007,215 @@ html[data-theme="dark"] .chart-box {
 }
 
 /* ==========================================================================
-   PIT-38 FORMAL FINANCIAL DOCUMENT AESTHETIC
+   PIT-38 FORMAL FINANCIAL STATEMENT LAYOUT (Light & Warm Espresso Dark)
    ========================================================================== */
 #pit38-summary-panel {
-  border-top: 3px solid var(--ed-gold) !important;
-}
-.pit38-total-card {
-  background: var(--ed-hero-grad) !important;
-  border: 1px solid rgba(154, 118, 66, 0.34) !important;
   border-top: 2px solid var(--ed-gold) !important;
-  box-shadow: var(--ed-shadow) !important;
 }
-.pit38-total-card .stat-label { color: var(--ed-hero-sub) !important; }
+.pit38-head {
+  margin-bottom: 20px !important;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ed-border);
+}
+.pit38-year-tabs .ed-seg-tab {
+  padding: 5px 13px;
+  font-variant-numeric: tabular-nums;
+}
+.pit38-statement-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+.pit38-hero-grid {
+  display: flex !important;
+  margin: 0 !important;
+  width: 100%;
+}
+.pit38-total-card,
+html[data-theme="dark"] .pit38-total-card {
+  width: 100%;
+  min-width: 0 !important;
+  max-width: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  align-items: flex-start !important;
+  text-align: left !important;
+  padding: 26px 28px !important;
+  border-radius: var(--ed-radius) !important;
+  background: var(--ed-hero-grad) !important;
+  border: 1px solid rgba(154, 118, 66, 0.36) !important;
+  border-top: 1px solid rgba(154, 118, 66, 0.36) !important;
+  box-shadow: 0 10px 26px -14px rgba(114, 84, 40, 0.34) !important;
+}
+html[data-theme="dark"] .pit38-total-card {
+  border-color: rgba(212, 178, 122, 0.34) !important;
+  box-shadow: 0 14px 32px -16px rgba(0, 0, 0, 0.62) !important;
+}
+.pit38-total-card .stat-label-row {
+  width: 100%;
+  justify-content: space-between !important;
+}
+.pit38-total-card .stat-label {
+  color: var(--ed-hero-sub) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+}
+.pit38-total-card .metric-info-btn {
+  background: rgba(25, 29, 35, 0.10) !important;
+  border-color: rgba(25, 29, 35, 0.18) !important;
+  color: var(--ed-hero-ink) !important;
+}
+html[data-theme="dark"] .pit38-total-card .metric-info-btn {
+  background: rgba(244, 237, 225, 0.10) !important;
+  border-color: rgba(244, 237, 225, 0.22) !important;
+  color: var(--ed-hero-ink) !important;
+}
 .pit38-total-card .stat-value {
   font-family: var(--ed-font-sans) !important;
   font-weight: 700 !important;
-  font-size: 38px !important;
+  font-size: clamp(34px, 3vw, 44px) !important;
+  letter-spacing: -0.03em !important;
+  margin: 14px 0 4px !important;
   color: var(--ed-hero-ink) !important;
 }
-.pit38-stem {
-  width: 1px !important;
-  height: 18px !important;
-  background: var(--ed-border-strong) !important;
-  border: none !important;
+.pit38-total-card .stat-sub {
+  color: var(--ed-hero-sub) !important;
+  font-size: 13px !important;
 }
-.pit38-bar {
-  background: transparent !important;
-  border-top: 1px solid var(--ed-border-strong) !important;
-  border-left: 1px solid var(--ed-border-strong) !important;
-  border-right: 1px solid var(--ed-border-strong) !important;
-  border-bottom: none !important;
-  border-radius: 6px 6px 0 0 !important;
-  height: 12px !important;
+.pit38-ratio-wrap {
+  width: 100%;
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(25, 29, 35, 0.12);
 }
-.pit38-split-card {
-  background: var(--ed-card) !important;
+html[data-theme="dark"] .pit38-ratio-wrap {
+  border-top-color: rgba(244, 237, 225, 0.14);
+}
+.pit38-ratio-track {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: rgba(25, 29, 35, 0.12);
+}
+html[data-theme="dark"] .pit38-ratio-track {
+  background: rgba(244, 237, 225, 0.12);
+}
+.pit38-ratio-seg {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+.pit38-ratio-seg.is-eq { background: var(--ed-ink-navy); }
+.pit38-ratio-seg.is-div { background: var(--ed-terracotta); }
+html[data-theme="dark"] .pit38-ratio-seg.is-eq { background: #E5CFA8; }
+html[data-theme="dark"] .pit38-ratio-seg.is-div { background: #E0965C; }
+.pit38-ratio-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--ed-hero-sub);
+  font-variant-numeric: tabular-nums;
+}
+.pit38-ratio-legend b {
+  color: var(--ed-hero-ink);
+  font-weight: 600;
+}
+.pit38-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.pit38-dot.is-eq { background: var(--ed-ink-navy); }
+.pit38-dot.is-div { background: var(--ed-terracotta); }
+html[data-theme="dark"] .pit38-dot.is-eq { background: #E5CFA8; }
+html[data-theme="dark"] .pit38-dot.is-div { background: #E0965C; }
+
+.pit38-split-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px !important;
+  max-width: none !important;
+  margin: 0 !important;
+  width: 100%;
+}
+.pit38-split-card,
+html[data-theme="dark"] .pit38-split-card,
+.pit38-split-left,
+html[data-theme="dark"] .pit38-split-left,
+.pit38-split-right,
+html[data-theme="dark"] .pit38-split-right {
+  flex: 1 1 0;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  align-items: flex-start !important;
+  text-align: left !important;
+  padding: 20px 24px !important;
+  border-radius: var(--ed-radius) !important;
+  background: var(--ed-bg) !important;
+  background-image: none !important;
   border: 1px solid var(--ed-border) !important;
+  border-top: 1px solid var(--ed-border) !important;
+  box-shadow: 0 2px 8px -4px rgba(74, 56, 30, 0.08) !important;
+}
+.pit38-split-left,
+html[data-theme="dark"] .pit38-split-left {
+  border-left: 3.5px solid var(--ed-neg) !important;
+}
+.pit38-split-right,
+html[data-theme="dark"] .pit38-split-right {
+  background: var(--ed-card-tint) !important;
+  border-left: 3.5px solid var(--ed-gold) !important;
+}
+html[data-theme="dark"] .pit38-split-card,
+html[data-theme="dark"] .pit38-split-left {
+  background: var(--ed-bg-sec) !important;
+  border-color: var(--ed-border) !important;
+  border-left: 3.5px solid var(--ed-neg) !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .pit38-split-right {
+  background: var(--ed-card-tint) !important;
+  border-color: var(--ed-border) !important;
+  border-left: 3.5px solid var(--ed-gold) !important;
+  box-shadow: none !important;
+}
+.pit38-split-card .stat-label {
+  font-size: 12.5px !important;
+  color: var(--ed-text-sec) !important;
+}
+.pit38-split-card .stat-value {
+  font-size: clamp(24px, 2.1vw, 30px) !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.025em !important;
+  margin-top: 6px !important;
+}
+.pit38-split-card .stat-sub {
+  margin-top: 6px !important;
+  font-size: 12.5px !important;
+  color: var(--ed-text-sec) !important;
 }
 .pit38-disclaimer {
   color: var(--ed-text-sec) !important;
   border-top: 1px solid var(--ed-border);
-  padding-top: 12px;
+  margin-top: 20px !important;
+  padding-top: 13px;
   font-size: 12px !important;
+  text-align: left !important;
+}
+@media (max-width: 860px) {
+  .pit38-statement-grid { grid-template-columns: 1fr; }
 }
 
 /* ==========================================================================

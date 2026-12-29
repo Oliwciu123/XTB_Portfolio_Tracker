@@ -352,6 +352,136 @@ def build_return_comparison_figure(
     return fig
 
 
+def prepare_twr_comparison_data(
+    nav: pd.DataFrame,
+    twr_returns: pd.Series,
+    benchmark_levels: dict[str, pd.Series],
+    currency: str = "pln",
+) -> ReturnComparisonData:
+    """Cumulative Time-Weighted Return (%) for portfolio vs currency-adjusted benchmarks.
+
+    Portfolio TWR chain-links daily deposit-neutral returns ``twr_returns`` so its final
+    point reconciles exactly with ``ReturnMeasures.twr``. Each benchmark series in
+    ``benchmark_levels`` must already be expressed in ``currency`` (via
+    ``benchmark_in_currency``) and is rebased to 0% on the first active portfolio day.
+    """
+    currency = currency.lower()
+    dep_col = f"deposits_{currency}"
+    view = _slice_from_first_deposit(nav, dep_col)
+    first_day = view.index[0]
+
+    aligned_twr = (
+        twr_returns.reindex(view.index).fillna(0.0).astype(float)
+        if twr_returns is not None and not twr_returns.empty
+        else pd.Series(0.0, index=view.index, dtype=float)
+    )
+    portfolio_twr = ((1.0 + aligned_twr).cumprod() - 1.0) * 100.0
+    final_portfolio = float(portfolio_twr.iloc[-1]) if not portfolio_twr.empty else 0.0
+
+    rebased_columns: dict[str, pd.Series] = {"portfolio": portfolio_twr}
+    final_returns: dict[str, float] = {}
+
+    for key, levels in benchmark_levels.items():
+        if levels is None or levels.empty:
+            final_returns[key] = float("nan")
+            rebased_columns[key] = pd.Series(float("nan"), index=view.index)
+            continue
+        clean = levels.dropna().astype(float).sort_index()
+        clean = clean[~clean.index.duplicated(keep="last")]
+        if clean.empty:
+            final_returns[key] = float("nan")
+            rebased_columns[key] = pd.Series(float("nan"), index=view.index)
+            continue
+        aligned = clean.reindex(view.index, method="ffill")
+        valid_pos = aligned[aligned > 0]
+        if valid_pos.empty:
+            final_returns[key] = float("nan")
+            rebased_columns[key] = pd.Series(float("nan"), index=view.index)
+            continue
+        base = float(valid_pos.iloc[0])
+        bench_twr = (aligned / base - 1.0) * 100.0
+        valid_twr = bench_twr.dropna()
+        final_returns[key] = float(valid_twr.iloc[-1]) if not valid_twr.empty else float("nan")
+        rebased_columns[key] = bench_twr
+
+    rebased = pd.DataFrame(rebased_columns)
+    rebased = rebased[~rebased.index.duplicated(keep="first")]
+    benchmarks_twr = {key: rebased[key] for key in benchmark_levels}
+    return ReturnComparisonData(
+        portfolio_monthly=rebased["portfolio"],
+        benchmarks_monthly=benchmarks_twr,
+        final_returns=final_returns,
+        final_portfolio=final_portfolio,
+        first_day=first_day,
+    )
+
+
+def build_twr_comparison_figure(
+    nav: pd.DataFrame,
+    twr_returns: pd.Series,
+    benchmark_levels: dict[str, pd.Series],
+    currency: str = "pln",
+    *,
+    visible: dict[str, bool] | None = None,
+    data: ReturnComparisonData | None = None,
+) -> go.Figure:
+    """Build Time-Weighted Return (TWR) comparison figure against pure benchmarks."""
+    if data is None:
+        data = prepare_twr_comparison_data(nav, twr_returns, benchmark_levels, currency)
+    if visible is None:
+        visible = {key: True for key in data.benchmarks_monthly}
+
+    x_dates = _to_datetime_list(data.portfolio_monthly.index)
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=x_dates,
+            y=data.portfolio_monthly.tolist(),
+            name=f"Your portfolio ({_format_decimal(data.final_portfolio)}%)",
+            meta="Your portfolio",
+            mode="lines",
+            line=dict(color=CHART_COLORS["nav"], width=2.6, shape="linear"),
+            fill="tozeroy",
+            fillcolor="rgba(198, 162, 108, 0.22)",
+            hovertemplate=HOVER_RETURN,
+            visible=True,
+        )
+    )
+
+    for key, series in data.benchmarks_monthly.items():
+        label, color, _dash = BENCHMARK_META.get(key, (key, CHART_COLORS["muted"], "solid"))
+        fig.add_trace(
+            go.Scatter(
+                x=_to_datetime_list(series.index),
+                y=series.tolist(),
+                name=f"{label} ({_format_decimal(data.final_returns[key])}%)",
+                meta=label,
+                mode="lines",
+                line=dict(color=color, width=2.5, shape="linear", dash="solid"),
+                hovertemplate=HOVER_RETURN,
+                visible=visible.get(key, True),
+            )
+        )
+
+    fig.update_layout(
+        **RETURN_CHART_LAYOUT,
+        title=dict(
+            text=(
+                "Time-Weighted Return (TWR) vs benchmarks<br>"
+                f"<sup>From {data.first_day.strftime('%Y-%m-%d')} · deposit-timing neutral · report currency</sup>"
+            ),
+            x=0.5,
+            xanchor="center",
+        ),
+        yaxis_title="TWR",
+        xaxis_title="",
+    )
+    _style_return_comparison_axes(fig, len(data.portfolio_monthly))
+    fig.update_xaxes(range=[data.portfolio_monthly.index[0], data.portfolio_monthly.index[-1]])
+    return fig
+
+
 def show_return_comparison_widget(
     nav: pd.DataFrame,
     benchmarks: dict[str, pd.Series],

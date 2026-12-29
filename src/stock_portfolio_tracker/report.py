@@ -48,11 +48,13 @@ from stock_portfolio_tracker.charts import (
     PLOTLY_SHOW_CONFIG,
     _format_decimal,
     build_return_comparison_figure,
+    build_twr_comparison_figure,
     plot_company_pnl,
     plot_monthly_deposits,
     plot_monthly_returns_heatmap,
     plot_nav_with_deposits,
     prepare_return_comparison_data,
+    prepare_twr_comparison_data,
 )
 from stock_portfolio_tracker.company_analysis_ui import (
     COMPANY_ANALYSIS_CSS,
@@ -135,6 +137,7 @@ class ReportData:
     conversion_stats: dict[str, float]
     income: pd.DataFrame
     currency: str
+    benchmark_levels: dict[str, pd.Series] = field(default_factory=dict)
     company_pnl: pd.DataFrame = field(default_factory=pd.DataFrame)
     deposit_ops: pd.DataFrame = field(default_factory=pd.DataFrame)
     pit38: Pit38Report | None = None
@@ -182,6 +185,10 @@ def build_custom_benchmark_payload(
         raise ValueError(f"No historical data found for symbol '{raw}' ({yf_ticker}).")
 
     key = f"custom_{yf_ticker.lower().replace('^', '').replace('-', '_').replace('.', '_')}"
+    quote_ccy = instrument_currency(yf_ticker)
+    fx_start = (nav.index[0] - pd.Timedelta(days=7)).date().isoformat()
+    fx_end = (nav.index[-1] + pd.Timedelta(days=1)).date().isoformat()
+    fx = fetch_fx_rates(start=fx_start, end=fx_end, use_cache=use_cache)
     sim_series = build_deposit_benchmark(
         accounts,
         nav.index,
@@ -191,7 +198,8 @@ def build_custom_benchmark_payload(
         use_cache=use_cache,
         refresh_latest=refresh_latest,
         index_series=index_series,
-        quote_currency=instrument_currency(yf_ticker),
+        fx=fx,
+        quote_currency=quote_ccy,
     )
     if sim_series.dropna().empty:
         raise ValueError(
@@ -201,6 +209,12 @@ def build_custom_benchmark_payload(
     comp = prepare_return_comparison_data(nav, {key: sim_series}, currency=currency)
     monthly = comp.benchmarks_monthly[key]
     final_ret = float(comp.final_returns[key])
+    levels_ccy = benchmark_in_currency(index_series, quote_ccy, currency, fx)
+    twr_comp = prepare_twr_comparison_data(
+        nav, twr_daily_returns(nav, currency), {key: levels_ccy}, currency=currency
+    )
+    twr_series = twr_comp.benchmarks_monthly[key]
+    twr_final = float(twr_comp.final_returns[key])
     label = raw if raw == yf_ticker else f"{raw} ({yf_ticker})"
 
     return {
@@ -212,6 +226,10 @@ def build_custom_benchmark_payload(
         "y": [round(float(v), 2) for v in monthly.tolist()],
         "final_return": round(final_ret, 2),
         "trace_name": f"{label} ({_format_decimal(final_ret)}%)",
+        "twr_x": [pd.Timestamp(ts).strftime("%Y-%m-%d") for ts in twr_series.index],
+        "twr_y": [round(float(v), 2) if pd.notna(v) else None for v in twr_series.tolist()],
+        "twr_final_return": round(twr_final, 2) if pd.notna(twr_final) else None,
+        "twr_trace_name": f"{label} ({_format_decimal(twr_final)}%)",
     }
 
 
@@ -295,17 +313,18 @@ def collect_report_data(
         use_live=(market_data is None and refresh_latest),
         use_cache=use_cache,
     )
+    benchmark_levels = {
+        key: benchmark_in_currency(
+            index_levels.get(ticker, pd.Series(dtype=float)),
+            market_data.benchmark_currencies.get(key, "USD") if market_data else "USD",
+            currency,
+            fx,
+        )
+        for key, ticker in benchmark_specs.items()
+    }
     risk = compute_risk_stats(
         twr_returns,
-        benchmarks={
-            BENCHMARK_META[key][0]: benchmark_in_currency(
-                index_levels.get(ticker, pd.Series(dtype=float)),
-                market_data.benchmark_currencies.get(key, "USD") if market_data else "USD",
-                currency,
-                fx,
-            )
-            for key, ticker in benchmark_specs.items()
-        },
+        benchmarks={BENCHMARK_META[key][0]: levels for key, levels in benchmark_levels.items()},
         risk_free_annual=rf_annual,
         risk_free_source=rf_source,
     )
@@ -433,6 +452,7 @@ def collect_report_data(
         attribution=attribution,
         twr_returns=twr_returns,
         benchmarks=benchmarks,
+        benchmark_levels=benchmark_levels,
         conversion_losses=conversion_losses,
         conversion_stats=conversion_summary(conversion_losses),
         income=income_by_currency(accounts),
@@ -501,6 +521,8 @@ _CHART_TITLE_PL: dict[str, str] = {
     "Portfolio NAV and contributions": "Wartość portfela i wpłaty",
     "Monthly deposits": "Wpłaty miesięczne",
     "Monthly returns": "Miesięczne stopy zwrotu",
+    "Return on contributed capital": "Zwrot od wpłaconego kapitału (ROI)",
+    "Time-Weighted Return (TWR) vs benchmarks": "Zwrot ważony czasem (TWR) vs benchmarki",
     "Return comparison": "Porównanie stóp zwrotu",
     "Portfolio vs benchmarks": "Portfel vs benchmarki",
     "Company P&L": "Wynik wg spółek",
@@ -1204,6 +1226,34 @@ def _pit38_cards_for_summary(
     if prior_loss > 0:
         eq_sub += f" · {tr(lang, 'pit_prior_loss')}: −{_fmt_num(prior_loss)} PLN"
 
+    denom = max(0.0, sec_c_tax) + max(0.0, div_due)
+    if denom > 0:
+        eq_pct = max(0.0, sec_c_tax) / denom * 100.0
+        div_pct = max(0.0, div_due) / denom * 100.0
+    else:
+        eq_pct = 0.0
+        div_pct = 0.0
+    ratio_bar_html = (
+        "<div class='pit38-ratio-wrap'>"
+        "<div class='pit38-ratio-track' aria-hidden='true'>"
+        + (
+            f"<span class='pit38-ratio-seg is-eq' style='width:{eq_pct:.2f}%;'></span>"
+            if eq_pct > 0
+            else ""
+        )
+        + (
+            f"<span class='pit38-ratio-seg is-div' style='width:{div_pct:.2f}%;'></span>"
+            if div_pct > 0
+            else ""
+        )
+        + "</div>"
+        "<div class='pit38-ratio-legend'>"
+        f"<span><i class='pit38-dot is-eq'></i>{html_lib.escape(tr(lang, 'pit_19'))}: <b>{eq_pct:.1f}%</b></span>"
+        f"<span><i class='pit38-dot is-div'></i>{html_lib.escape(tr(lang, 'pit_div'))}: <b>{div_pct:.1f}%</b></span>"
+        "</div>"
+        "</div>"
+    )
+
     hero_block = (
         "<div class='pit38-hero-grid'>"
         + _stat_card(
@@ -1214,15 +1264,9 @@ def _pit38_cards_for_summary(
             big=True,
             metric_key="pit38_total_tax",
             extra_cls="pit38-total-card",
+            extra_html=ratio_bar_html,
         )
         + "</div>"
-    )
-
-    hairline = (
-        "<div class='pit38-hairline' aria-hidden='true'>"
-        "<span class='pit38-stem'></span>"
-        "<span class='pit38-bar'></span>"
-        "</div>"
     )
 
     split_row = (
@@ -1245,7 +1289,7 @@ def _pit38_cards_for_summary(
         )
         + "</div>"
     )
-    return hero_block + hairline + split_row
+    return f"<div class='pit38-statement-grid'>{hero_block}{split_row}</div>"
 
 
 def _pit38_section_html(data: ReportData, lang: str = "en") -> str:
@@ -1269,11 +1313,11 @@ def _pit38_section_html(data: ReportData, lang: str = "en") -> str:
         lbl = f"{yr} (YTD)" if yr_info.is_ytd else str(yr)
         active_cls = " active" if yr == default_yr else ""
         year_btns.append(
-            f"<button type='button' class='filter-btn{active_cls}' data-pit-year='{yr}'>{lbl}</button>"
+            f"<button type='button' class='ed-seg-tab{active_cls}' data-pit-year='{yr}'>{lbl}</button>"
         )
     all_active = " active" if default_yr is None else ""
     year_btns.append(
-        f"<button type='button' class='filter-btn{all_active}' data-pit-year='all'>{t('dep_all')}</button>"
+        f"<button type='button' class='ed-seg-tab{all_active}' data-pit-year='all'>{t('dep_all')}</button>"
     )
 
     cards_html = _pit38_cards_for_summary(init_sum, init_label, lang=lang)
@@ -1281,10 +1325,9 @@ def _pit38_section_html(data: ReportData, lang: str = "en") -> str:
     return (
         "<section id='pit38' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block' id='pit38-summary-panel'>"
+        "<div class='ed-card-head pit38-head'>"
         f"<h2>{t('h_pit38')}</h2>"
-        "<div class='interactive-toolbar pit38-toolbar'>"
-        "<div class='filter-group' id='pit38-year-group'>"
-        f"<span class='toolbar-label'>{t('pit_year')}</span>"
+        "<div class='ed-seg-tabs pit38-year-tabs' id='pit38-year-group' role='group' aria-label='Tax year'>"
         f"{''.join(year_btns)}"
         "</div>"
         "</div>"
@@ -5001,6 +5044,71 @@ def _now_warsaw() -> datetime:
     return datetime.now(ZoneInfo("Europe/Warsaw"))
 
 
+def _ensure_benchmark_levels(data: ReportData) -> dict[str, pd.Series]:
+    """Return currency-adjusted index levels ordered identically to ``data.benchmarks``."""
+    if data.benchmark_levels:
+        return {
+            key: data.benchmark_levels[key]
+            for key in data.benchmarks
+            if key in data.benchmark_levels
+        }
+    curr = data.currency.lower()
+    dep_col = f"deposits_{curr}"
+    result: dict[str, pd.Series] = {}
+    if data.nav is None or data.nav.empty or dep_col not in data.nav.columns:
+        return result
+    deposits = data.nav[dep_col].astype(float)
+    for key, sim in data.benchmarks.items():
+        if sim is None or sim.dropna().empty:
+            result[key] = pd.Series(dtype=float)
+            continue
+        aligned = sim.reindex(data.nav.index, method="ffill").dropna()
+        if aligned.empty:
+            result[key] = pd.Series(dtype=float)
+            continue
+        dep_view = deposits.reindex(aligned.index, method="ffill").fillna(0.0)
+        flows = dep_view.diff().fillna(dep_view.iloc[0])
+        wealth = 1.0
+        vals: list[float] = []
+        prev_val = 0.0
+        for val, flow in zip(
+            aligned.to_numpy(dtype=float), flows.to_numpy(dtype=float), strict=False
+        ):
+            if prev_val > 0:
+                ratio = (val - flow) / prev_val
+                if ratio > 0:
+                    wealth *= ratio
+            vals.append(wealth)
+            prev_val = val
+        result[key] = pd.Series(vals, index=aligned.index, dtype=float)
+    return result
+
+
+def _benchmark_modes_payload(
+    data: ReportData,
+    roi_fig: go.Figure,
+    twr_fig: go.Figure,
+    *,
+    lang: str = "en",
+) -> dict[str, object]:
+    """Build synchronized ROI (cash-flow) and TWR (time-weighted) chart payloads."""
+    lang = normalize_language(lang)
+    return {
+        "roi": {
+            "heading": _chart_heading(roi_fig, lang=lang),
+            "caption": tr(lang, "bench_caption_roi"),
+            "portfolio_final": _fmt_pct(data.measures.roi),
+            "fig": json.loads(_report_figure(roi_fig, "chart-benchmark").to_json()),
+        },
+        "twr": {
+            "heading": _chart_heading(twr_fig, lang=lang),
+            "caption": tr(lang, "bench_caption_twr"),
+            "portfolio_final": _fmt_pct(data.measures.twr),
+            "fig": json.loads(_report_figure(twr_fig, "chart-benchmark").to_json()),
+        },
+    }
+
+
 def build_live_payload(
     data: ReportData,
     custom_tickers: list[str] | None = None,
@@ -5014,6 +5122,9 @@ def build_live_payload(
     now_str = f"{now_ts.strftime('%H:%M:%S')} {tz_abbr}"
     generated_str = f"{now_ts.strftime('%Y-%m-%d %H:%M:%S')} {tz_abbr}"
     figures = report_figures(data)
+    twr_fig = build_twr_comparison_figure(
+        data.nav, data.twr_returns, _ensure_benchmark_levels(data), data.currency
+    )
     return {
         "currency": data.currency,
         "as_of": f"{data.measures.as_of} ({now_str})",
@@ -5024,6 +5135,9 @@ def build_live_payload(
             key: json.loads(_report_figure(fig, key).to_json()) for key, fig in figures.items()
         },
         "chart_headings": {key: _chart_heading(fig, lang=lang) for key, fig in figures.items()},
+        "benchmark_modes": _benchmark_modes_payload(
+            data, figures["chart-benchmark"], twr_fig, lang=lang
+        ),
         "custom_benchmarks": [
             build_custom_benchmark_payload(data.accounts, data.nav, ticker, data.currency)
             for ticker in (custom_tickers or [])
@@ -5061,6 +5175,7 @@ _LIVE_SCRIPT = """
   const INITIAL_THEME = __THEME_JSON__;
   const REPORT_I18N = __I18N_JSON__;
   const PRELOADED_BENCHMARKS = __CUSTOM_BENCHMARKS_JSON__;
+  let BENCHMARK_MODES = __BENCHMARK_MODES_JSON__;
   const METRIC_DEFINITIONS = __METRIC_DEFINITIONS_JSON__;
   const INDICATOR_GUIDES = __INDICATOR_GUIDES_JSON__;
   const DEPOSITS_DATA = __DEPOSITS_JSON__;
@@ -5077,6 +5192,8 @@ _LIVE_SCRIPT = """
   const POLL_INTERVAL_MS = 5000;
   const EXTRA_COLORS = ['#1D2631', '#C6A470', '#D4874C', '#3A6B5C', '#7B6F5E', '#526477', '#9A7D56', '#B36A54'];
   let extraColorIdx = 0;
+  let activeBenchmarkMode = 'roi';
+  const customBenchCache = new Map();
   let liveEnabled = !IS_DEMO;
   let busy = false;
   let currentCompanyFilter = 'all';
@@ -5694,21 +5811,44 @@ _LIVE_SCRIPT = """
       const payload = await fetchLivePayload();
       if (payload) {
         if (payload.error) throw new Error(payload.error);
+        if (payload.benchmark_modes) {
+          BENCHMARK_MODES = payload.benchmark_modes;
+          const roiBadge = document.getElementById('bench-mode-val-roi');
+          const twrBadge = document.getElementById('bench-mode-val-twr');
+          if (roiBadge && BENCHMARK_MODES.roi && BENCHMARK_MODES.roi.portfolio_final) {
+            roiBadge.textContent = BENCHMARK_MODES.roi.portfolio_final;
+            const negRoi = String(BENCHMARK_MODES.roi.portfolio_final).trim().startsWith('-');
+            roiBadge.classList.toggle('is-neg', negRoi);
+            roiBadge.classList.toggle('is-pos', !negRoi);
+          }
+          if (twrBadge && BENCHMARK_MODES.twr && BENCHMARK_MODES.twr.portfolio_final) {
+            twrBadge.textContent = BENCHMARK_MODES.twr.portfolio_final;
+            const negTwr = String(BENCHMARK_MODES.twr.portfolio_final).trim().startsWith('-');
+            twrBadge.classList.toggle('is-neg', negTwr);
+            twrBadge.classList.toggle('is-pos', !negTwr);
+          }
+        }
         for (const [id, figure] of Object.entries(payload.charts || {})) {
           const gd = document.getElementById(id);
           if (!gd || !window.Plotly) continue;
           const chartBox = gd.closest('.chart');
           const isZoomOn = Boolean(chartBox && chartBox.classList.contains('is-zoom-active'));
           const heading = chartBox ? chartBox.querySelector('.chart-heading') : null;
-          if (heading && payload.chart_headings && payload.chart_headings[id]) heading.outerHTML = payload.chart_headings[id];
-          const traces = figure.data;
+          let activeFig = figure;
+          let activeHeading = payload.chart_headings && payload.chart_headings[id];
+          if (id === 'chart-benchmark' && BENCHMARK_MODES && BENCHMARK_MODES[activeBenchmarkMode]) {
+            activeFig = BENCHMARK_MODES[activeBenchmarkMode].fig || figure;
+            activeHeading = BENCHMARK_MODES[activeBenchmarkMode].heading || activeHeading;
+          }
+          if (heading && activeHeading) heading.outerHTML = activeHeading;
+          const traces = (activeFig.data || []).map(t => Object.assign({}, t));
           if (id === 'chart-benchmark') {
-            const extra = gd.data.slice(figure.data.length);
-            figure.data.forEach((trace, i) => { if (gd.data[i]) trace.visible = gd.data[i].visible; });
+            const extra = gd.data.slice(traces.length);
+            traces.forEach((trace, i) => { if (gd.data[i]) trace.visible = gd.data[i].visible; });
             traces.push(...extra);
           }
           const nextCtx = Object.assign({}, gd._context || {}, { scrollZoom: isZoomOn });
-          const nextLayout = Object.assign({}, figure.layout, {width: null, autosize: true});
+          const nextLayout = Object.assign({}, activeFig.layout, {width: null, autosize: true});
           gd.__resetView = chartResetSettings(nextLayout);
           if (isZoomOn && nextLayout.xaxis && nextLayout.yaxis) {
             nextLayout.xaxis.fixedrange = false;
@@ -5719,8 +5859,18 @@ _LIVE_SCRIPT = """
           if (currentThemeIsDark()) applyPlotlyTheme(true, gd.closest('.chart') || gd);
         }
         for (const custom of payload.custom_benchmarks || []) {
+          const prev = customBenchCache.get(custom.key);
+          customBenchCache.set(custom.key, Object.assign({}, prev || {}, custom));
           const btn = document.querySelector('[data-bench-key="' + custom.key + '"]');
-          if (btn) await window.Plotly.restyle('chart-benchmark', {x: [custom.x], y: [custom.y], name: custom.trace_name, meta: [custom.label]}, [Number(btn.dataset.benchTrace)]);
+          if (btn) {
+            const useTwr = activeBenchmarkMode === 'twr' && Array.isArray(custom.twr_x) && Array.isArray(custom.twr_y);
+            await window.Plotly.restyle('chart-benchmark', {
+              x: [useTwr ? custom.twr_x : custom.x],
+              y: [useTwr ? custom.twr_y : custom.y],
+              name: useTwr ? (custom.twr_trace_name || custom.trace_name) : custom.trace_name,
+              meta: [custom.label]
+            }, [Number(btn.dataset.benchTrace)]);
+          }
         }
         updateContainerInPlace('live-kpi', payload.kpi_html);
         updateContainerInPlace('live-attribution', payload.attribution_html);
@@ -5753,6 +5903,77 @@ _LIVE_SCRIPT = """
     } finally {
       busy = false;
     }
+  }
+
+  async function switchBenchmarkMode(nextMode) {
+    const mode = nextMode === 'twr' ? 'twr' : 'roi';
+    const spec = BENCHMARK_MODES && BENCHMARK_MODES[mode];
+    const gd = document.getElementById('chart-benchmark');
+    if (!spec || !spec.fig || !gd || !window.Plotly) return;
+    activeBenchmarkMode = mode;
+
+    document.querySelectorAll('[data-bench-mode]').forEach(function(btn) {
+      const isMatch = btn.getAttribute('data-bench-mode') === mode;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+    const capEl = document.getElementById('bench-mode-caption');
+    if (capEl && spec.caption) capEl.textContent = spec.caption;
+
+    const chartBox = gd.closest('.chart');
+    const heading = chartBox ? chartBox.querySelector('.chart-heading') : null;
+    if (heading && spec.heading) heading.outerHTML = spec.heading;
+
+    // Preserve exact visibility of every default and custom trace
+    const prevTraces = Array.isArray(gd.data) ? gd.data : [];
+    const baseTraces = (spec.fig.data || []).map(function(trace, idx) {
+      const copy = Object.assign({}, trace);
+      if (prevTraces[idx] && prevTraces[idx].visible !== undefined) {
+        copy.visible = prevTraces[idx].visible;
+      }
+      return copy;
+    });
+
+    // Rebuild any user-added custom benchmark traces for the chosen mode
+    const customTraces = [];
+    document.querySelectorAll('#bench-toggle-group [data-bench-key]').forEach(function(btn) {
+      const key = btn.getAttribute('data-bench-key');
+      const idx = parseInt(btn.getAttribute('data-bench-trace') || '-1', 10);
+      const cached = customBenchCache.get(key);
+      if (!cached) return;
+      const prevVis = prevTraces[idx] ? prevTraces[idx].visible : btn.classList.contains('active');
+      const useTwr = mode === 'twr' && Array.isArray(cached.twr_x) && Array.isArray(cached.twr_y);
+      customTraces.push({
+        x: useTwr ? cached.twr_x : cached.x,
+        y: useTwr ? cached.twr_y : cached.y,
+        name: useTwr ? (cached.twr_trace_name || cached.trace_name) : cached.trace_name,
+        meta: cached.label,
+        mode: 'lines',
+        line: { color: cached._color || EXTRA_COLORS[0], width: 2.5, shape: 'linear', dash: 'solid' },
+        hoverinfo: 'none',
+        visible: prevVis
+      });
+    });
+
+    const isZoomOn = Boolean(chartBox && chartBox.classList.contains('is-zoom-active'));
+    const nextCtx = Object.assign({}, gd._context || {}, { scrollZoom: isZoomOn });
+    const nextLayout = Object.assign({}, spec.fig.layout, { width: null, autosize: true });
+    // Keep active x-axis zoom range if user selected a shorter window
+    if (gd.layout && gd.layout.xaxis && gd.layout.xaxis.autorange === false && Array.isArray(gd.layout.xaxis.range)) {
+      nextLayout.xaxis = Object.assign({}, nextLayout.xaxis || {}, {
+        autorange: false,
+        range: gd.layout.xaxis.range.slice()
+      });
+    }
+    gd.__resetView = chartResetSettings(Object.assign({}, spec.fig.layout, { width: null, autosize: true }));
+    if (isZoomOn && nextLayout.xaxis && nextLayout.yaxis) {
+      nextLayout.xaxis.fixedrange = false;
+      nextLayout.yaxis.fixedrange = false;
+      nextLayout.dragmode = nextLayout.dragmode || 'zoom';
+    }
+    hideHoverCard();
+    await window.Plotly.react(gd, baseTraces.concat(customTraces), nextLayout, nextCtx);
+    applyPlotlyTheme(currentThemeIsDark(), chartBox || gd);
   }
 
   function bindBenchmarkToggleButton(btn) {
@@ -5808,11 +6029,13 @@ _LIVE_SCRIPT = """
       const color = EXTRA_COLORS[extraColorIdx % EXTRA_COLORS.length];
       extraColorIdx++;
       const newTraceIdx = gd.data.length;
+      customBenchCache.set(data.key, Object.assign({}, data, { _color: color }));
+      const useTwr = activeBenchmarkMode === 'twr' && Array.isArray(data.twr_x) && Array.isArray(data.twr_y);
 
-        await window.Plotly.addTraces(gd, {
-        x: data.x,
-        y: data.y,
-        name: data.trace_name,
+      await window.Plotly.addTraces(gd, {
+        x: useTwr ? data.twr_x : data.x,
+        y: useTwr ? data.twr_y : data.y,
+        name: useTwr ? (data.twr_trace_name || data.trace_name) : data.trace_name,
         meta: data.label,
         mode: 'lines',
         line: { color: color, width: 2.5, shape: 'linear', dash: 'solid' },
@@ -7136,7 +7359,7 @@ _LIVE_SCRIPT = """
     // -----------------------------------------------------------------------
     let pitSelectedYear = (PIT38_DATA && PIT38_DATA.latest_year) ? String(PIT38_DATA.latest_year) : 'all';
 
-    function buildStatCardJs(label, value, sub, tone, metricKey, extraCls) {
+    function buildStatCardJs(label, value, sub, tone, metricKey, extraCls, extraHtml) {
       const cls = 'stat stat-big stat-' + (tone || 'neutral') + (extraCls ? (' ' + extraCls) : '');
       const labelHtml = metricKey
         ? (
@@ -7148,7 +7371,7 @@ _LIVE_SCRIPT = """
         )
         : '<div class="stat-label">' + escHtml(label) + '</div>';
       const subHtml = sub ? '<div class="stat-sub">' + escHtml(sub) + '</div>' : '';
-      return '<div class="' + cls + '">' + labelHtml + '<div class="stat-value">' + escHtml(value) + '</div>' + subHtml + '</div>';
+      return '<div class="' + cls + '">' + labelHtml + '<div class="stat-value">' + escHtml(value) + '</div>' + subHtml + (extraHtml || '') + '</div>';
     }
 
     function renderPit38State() {
@@ -7180,39 +7403,52 @@ _LIVE_SCRIPT = """
         if (priorLoss > 0) {
           eqSub += ' · ' + tStr('pit_prior_loss') + ': −' + fmtNum(priorLoss, 2) + ' PLN';
         }
+        const denom = Math.max(0, secCTax) + Math.max(0, divDue);
+        const eqPct = denom > 0 ? (Math.max(0, secCTax) / denom * 100) : 0;
+        const divPct = denom > 0 ? (Math.max(0, divDue) / denom * 100) : 0;
+        const ratioBarHtml =
+          '<div class="pit38-ratio-wrap">' +
+            '<div class="pit38-ratio-track" aria-hidden="true">' +
+              (eqPct > 0 ? ('<span class="pit38-ratio-seg is-eq" style="width:' + eqPct.toFixed(2) + '%;"></span>') : '') +
+              (divPct > 0 ? ('<span class="pit38-ratio-seg is-div" style="width:' + divPct.toFixed(2) + '%;"></span>') : '') +
+            '</div>' +
+            '<div class="pit38-ratio-legend">' +
+              '<span><i class="pit38-dot is-eq"></i>' + escHtml(tStr('pit_19')) + ': <b>' + eqPct.toFixed(1) + '%</b></span>' +
+              '<span><i class="pit38-dot is-div"></i>' + escHtml(tStr('pit_div')) + ': <b>' + divPct.toFixed(1) + '%</b></span>' +
+            '</div>' +
+          '</div>';
 
         cardsWrap.innerHTML = (
-          '<div class="pit38-hero-grid">' +
-            buildStatCardJs(
-              tStr('pit_total') + ' (' + scopeLabel + ')',
-              totTaxRnd.toLocaleString('en-US') + ' PLN',
-              exactLbl + ': ' + fmtNum(totTax, 2) + ' PLN',
-              totTaxRnd > 0 ? 'neg' : 'pos',
-              'pit38_total_tax',
-              'pit38-total-card'
-            ) +
-          '</div>' +
-          '<div class="pit38-hairline" aria-hidden="true">' +
-            '<span class="pit38-stem"></span>' +
-            '<span class="pit38-bar"></span>' +
-          '</div>' +
-          '<div class="pit38-split-grid">' +
-            buildStatCardJs(
-              tStr('pit_19'),
-              secCTaxRnd.toLocaleString('en-US') + ' PLN',
-              eqSub,
-              secCTaxRnd > 0 ? 'neg' : 'pos',
-              null,
-              'pit38-split-card pit38-split-left'
-            ) +
-            buildStatCardJs(
-              tStr('pit_div'),
-              divDueRnd.toLocaleString('en-US') + ' PLN',
-              tStr('pit_div_sub') + ' · ' + exactLbl + ': ' + fmtNum(divDue, 2) + ' PLN',
-              divDueRnd > 0 ? 'neg' : 'pos',
-              null,
-              'pit38-split-card pit38-split-right'
-            ) +
+          '<div class="pit38-statement-grid">' +
+            '<div class="pit38-hero-grid">' +
+              buildStatCardJs(
+                tStr('pit_total') + ' (' + scopeLabel + ')',
+                totTaxRnd.toLocaleString('en-US') + ' PLN',
+                exactLbl + ': ' + fmtNum(totTax, 2) + ' PLN',
+                totTaxRnd > 0 ? 'neg' : 'pos',
+                'pit38_total_tax',
+                'pit38-total-card',
+                ratioBarHtml
+              ) +
+            '</div>' +
+            '<div class="pit38-split-grid">' +
+              buildStatCardJs(
+                tStr('pit_19'),
+                secCTaxRnd.toLocaleString('en-US') + ' PLN',
+                eqSub,
+                secCTaxRnd > 0 ? 'neg' : 'pos',
+                null,
+                'pit38-split-card pit38-split-left'
+              ) +
+              buildStatCardJs(
+                tStr('pit_div'),
+                divDueRnd.toLocaleString('en-US') + ' PLN',
+                tStr('pit_div_sub') + ' · ' + exactLbl + ': ' + fmtNum(divDue, 2) + ' PLN',
+                divDueRnd > 0 ? 'neg' : 'pos',
+                null,
+                'pit38-split-card pit38-split-right'
+              ) +
+            '</div>' +
           '</div>'
         );
         preparePanelReveals(cardsWrap, false);
@@ -7814,20 +8050,28 @@ __DCF_SCRIPT__
 __COMPANY_ANALYSIS_SCRIPT__
 __EDITORIAL_SCRIPT__
 
-    // Benchmark quick-toggle buttons
+    // Benchmark quick-toggle buttons & ROI / TWR mode switcher
     document.querySelectorAll('[data-bench-trace]').forEach(bindBenchmarkToggleButton);
+    document.querySelectorAll('[data-bench-mode]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        const mode = btn.getAttribute('data-bench-mode');
+        if (mode && mode !== activeBenchmarkMode) switchBenchmarkMode(mode);
+      });
+    });
 
     // Custom benchmark add controls
     const exportBtn = document.getElementById('export-bench-csv');
     if (exportBtn) exportBtn.addEventListener('click', function() {
       const gd = document.getElementById('chart-benchmark');
-      const rows = [['Date', 'Instrument', 'ROI (%)']];
+      const metricCol = activeBenchmarkMode === 'twr' ? 'TWR (%)' : 'ROI (%)';
+      const rows = [['Date', 'Instrument', metricCol]];
       (gd.data || []).filter(t => t.visible !== false && t.visible !== 'legendonly').forEach(t => {
         Array.from(t.x).forEach((x, i) => rows.push([x, t.name, t.y[i]]));
       });
       const csv = '\\ufeff' + rows.map(row => row.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\\r\\n');
       const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8;'}));
-      const a = document.createElement('a'); a.href = url; a.download = 'comparison-' + CURRENCY + '.csv'; a.click();
+      const suffix = activeBenchmarkMode === 'twr' ? 'twr-' : '';
+      const a = document.createElement('a'); a.href = url; a.download = 'comparison-' + suffix + CURRENCY + '.csv'; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     const customInput = document.getElementById('custom-bench-input');
@@ -7912,6 +8156,10 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
     as_of_with_time = f"{data.measures.as_of} ({now_ts.strftime('%H:%M:%S')} {tz_abbr})"
 
     benchmark_fig = build_return_comparison_figure(data.nav, data.benchmarks, data.currency)
+    benchmark_twr_fig = build_twr_comparison_figure(
+        data.nav, data.twr_returns, _ensure_benchmark_levels(data), data.currency
+    )
+    benchmark_modes = _benchmark_modes_payload(data, benchmark_fig, benchmark_twr_fig, lang=lang)
 
     # Default benchmark toggle buttons (matching trace order in benchmark_fig: 0 is portfolio, 1..N are benchmarks)
     bench_keys = list(data.benchmarks.keys())
@@ -8063,11 +8311,26 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
     # Panel 2: Deposit Analytics & Monthly Cash Contributions
     panel_deposits = _deposits_section_html(data, lang=lang)
 
-    # Panel 3: Benchmarks (default 4 indices + single clean selector & custom search)
+    # Panel 3: Benchmarks (ROI cash-flow replay + TWR time-weighted toggle + custom search)
+    roi_tone_cls = "is-pos" if data.measures.roi >= 0 else "is-neg"
+    twr_tone_cls = "is-pos" if data.measures.twr >= 0 else "is-neg"
     panel_benchmarks = (
         "<section id='benchmarks' class='tab-panel' role='tabpanel'>"
         "<div class='panel-block'>"
+        "<div class='ed-card-head'>"
         f"<h2>{t('h_benchmarks')}</h2>"
+        "<div class='ed-seg-tabs bench-mode-tabs' id='bench-mode-switch' role='group' aria-label='Benchmark return methodology'>"
+        f"<button type='button' class='ed-seg-tab active' data-bench-mode='roi' aria-pressed='true'>"
+        f"<span>{t('bench_mode_roi')}</span>"
+        f"<span class='bench-mode-val {roi_tone_cls}' id='bench-mode-val-roi'>{html_lib.escape(_fmt_pct(data.measures.roi))}</span>"
+        "</button>"
+        f"<button type='button' class='ed-seg-tab' data-bench-mode='twr' aria-pressed='false'>"
+        f"<span>{t('bench_mode_twr')}</span>"
+        f"<span class='bench-mode-val {twr_tone_cls}' id='bench-mode-val-twr'>{html_lib.escape(_fmt_pct(data.measures.twr))}</span>"
+        "</button>"
+        "</div>"
+        "</div>"
+        f"<p id='bench-mode-caption' class='bench-mode-caption'>{t('bench_caption_roi')}</p>"
         "<div class='interactive-toolbar'>"
         "<div class='filter-group' id='bench-toggle-group'>"
         f"{bench_buttons}"
@@ -8214,6 +8477,10 @@ def render_html_report(data: ReportData, *, language: str = "en", theme: str = "
         .replace("__THEME_JSON__", json.dumps(theme_val))
         .replace("__I18N_JSON__", json.dumps(i18n_bundle()).replace("<", "\\u003c"))
         .replace("__CUSTOM_BENCHMARKS_JSON__", json.dumps(data.custom_benchmarks))
+        .replace(
+            "__BENCHMARK_MODES_JSON__",
+            json.dumps(benchmark_modes, ensure_ascii=False).replace("<", "\\u003c"),
+        )
         .replace(
             "__METRIC_DEFINITIONS_JSON__",
             json.dumps(definitions_json_map(lang)).replace("<", "\\u003c"),

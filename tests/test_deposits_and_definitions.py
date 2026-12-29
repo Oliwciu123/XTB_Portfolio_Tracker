@@ -440,6 +440,43 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         )
         page.locator('[data-target="benchmarks"]').click()
         page.wait_for_timeout(200)
+        # Verify ROI (default) vs TWR mode toggle preserves trace visibility & reconciles exact TWR
+        assert page.locator('[data-bench-mode="roi"]').get_attribute("aria-pressed") == "true"
+        assert (
+            "Return on contributed capital"
+            in page.locator("#benchmark-chart-box .chart-heading").inner_text()
+        )
+        roi_last_y = page.evaluate(
+            "() => { const y = document.getElementById('chart-benchmark').data[0].y; return Number(y[y.length - 1]); }"
+        )
+        # Hide the 2nd benchmark trace before switching mode
+        page.locator('#bench-toggle-group [data-bench-trace="2"]').click()
+        page.wait_for_timeout(120)
+        assert (
+            page.evaluate("() => document.getElementById('chart-benchmark').data[2].visible")
+            is False
+        )
+
+        # Switch to Time-Weighted Return (TWR) mode
+        page.locator('[data-bench-mode="twr"]').click()
+        page.wait_for_timeout(260)
+        assert page.locator('[data-bench-mode="twr"]').get_attribute("aria-pressed") == "true"
+        assert (
+            "Time-Weighted Return (TWR)"
+            in page.locator("#benchmark-chart-box .chart-heading").inner_text()
+        )
+        assert (
+            page.evaluate("() => document.getElementById('chart-benchmark').data[2].visible")
+            is False
+        )
+        twr_last_y = page.evaluate(
+            "() => { const y = document.getElementById('chart-benchmark').data[0].y; return Number(y[y.length - 1]); }"
+        )
+        assert abs(twr_last_y - roi_last_y) > 0.5
+        twr_badge_txt = page.locator("#bench-mode-val-twr").inner_text()
+        assert f"{twr_last_y:+.2f}%" == twr_badge_txt
+
+        # Hover in TWR mode renders single custom hover card without native Plotly hover boxes
         page.locator("#chart-benchmark").scroll_into_view_if_needed()
         bench_drag = page.locator("#chart-benchmark .nsewdrag").first.bounding_box()
         assert bench_drag is not None
@@ -447,6 +484,19 @@ def test_playwright_interactive_deposits_definitions_and_pit38(tmp_path: Path):
         page.wait_for_function(
             "() => (document.querySelector('#chart-hover-card .chc-date')?.textContent || '') === '01 Jan 2021'"
         )
+        # Switch back to ROI mode and restore trace visibility cleanly
+        page.locator('[data-bench-mode="roi"]').click()
+        page.wait_for_timeout(220)
+        assert (
+            "Return on contributed capital"
+            in page.locator("#benchmark-chart-box .chart-heading").inner_text()
+        )
+        assert (
+            page.evaluate("() => document.getElementById('chart-benchmark').data[2].visible")
+            is False
+        )
+        page.locator('#bench-toggle-group [data-bench-trace="2"]').click()
+        page.wait_for_timeout(120)
 
         # Verify progressive disclosure drawer for detailed risk metrics
         page.locator('[data-target="overview"]').click()

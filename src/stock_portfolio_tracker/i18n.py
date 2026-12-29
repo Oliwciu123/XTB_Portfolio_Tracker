@@ -251,6 +251,10 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "bench_add": "+ Add",
         "export_csv": "Export CSV",
         "bench_placeholder": "Ticker (e.g. AAPL, SMH, XTB.WA)...",
+        "bench_mode_roi": "ROI · Cash-flow",
+        "bench_mode_twr": "TWR · Time-weighted",
+        "bench_caption_roi": "Simulates investing your exact deposits and withdrawals into each benchmark (Return on contributed capital).",
+        "bench_caption_twr": "Neutralizes deposit timing — compares pure portfolio Time-Weighted Return (TWR) against buy-and-hold benchmarks in the same currency.",
         # Holdings
         "h_allocation": "Portfolio allocation",
         "hold_invested": "Invested equities",
@@ -500,6 +504,10 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "bench_add": "+ Dodaj",
         "export_csv": "Eksport CSV",
         "bench_placeholder": "Ticker (np. AAPL, SMH, XTB.WA)...",
+        "bench_mode_roi": "ROI · Wpłaty",
+        "bench_mode_twr": "TWR · Ważony czasem",
+        "bench_caption_roi": "Symuluje inwestowanie Twoich rzeczywistych wpłat i wypłat w dany benchmark (zwrot od wpłaconego kapitału).",
+        "bench_caption_twr": "Neutralizuje momenty wpłat — porównuje czysty zwrot ważony czasem (TWR) portfela z wynikami benchmarków w tej samej walucie.",
         # Holdings
         "h_allocation": "Alokacja portfela",
         "hold_invested": "Zainwestowane akcje",
